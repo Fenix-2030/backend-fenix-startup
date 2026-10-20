@@ -1,0 +1,178 @@
+import type { FieldError } from '../../utils/httpError';
+
+/**
+ * Validación de inputs del módulo de equipos. Los enums de serialización son
+ * EXACTAMENTE los del wire-contract congelado en SCRUM-15:
+ *   sport: 'futbol' | 'basquetbol' | 'otro'
+ *   role:  'capitan' | 'jugador'
+ */
+export type Sport = 'futbol' | 'basquetbol' | 'otro';
+export type MemberRole = 'capitan' | 'jugador';
+
+export const SPORTS: readonly Sport[] = ['futbol', 'basquetbol', 'otro'];
+export const ROLES: readonly MemberRole[] = ['capitan', 'jugador'];
+
+export interface ValidationResult<T> {
+  errors: FieldError[];
+  value: T | null;
+}
+
+export interface CreateTeamInput {
+  name: string;
+  sport: Sport;
+  logoUrl: string | null;
+}
+
+export interface UpdateTeamInput {
+  name?: string;
+  sport?: Sport;
+  logoUrl?: string | null;
+}
+
+export interface AddMemberInput {
+  email: string;
+}
+
+export interface ChangeRoleInput {
+  role: MemberRole;
+}
+
+const NAME_MIN_LENGTH = 1;
+const NAME_MAX_LENGTH = 60;
+const LOGO_URL_MAX_LENGTH = 2048;
+const EMAIL_MAX_LENGTH = 254;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const NAME_ERROR = 'El nombre debe tener entre 1 y 60 caracteres';
+export const SPORT_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
+export const LOGO_URL_ERROR = 'logoUrl debe ser una URL http(s) de hasta 2048 caracteres';
+export const EMAIL_ERROR = 'El email es inválido';
+export const ROLE_ERROR = 'El rol debe ser "capitan" o "jugador"';
+export const EMPTY_UPDATE_ERROR = 'Debés enviar al menos un campo para actualizar';
+
+function asRecord(body: unknown): Record<string, unknown> {
+  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+}
+
+function validateName(raw: unknown): { errors: FieldError[]; value: string | null } {
+  if (typeof raw !== 'string') {
+    return { errors: [{ field: 'name', message: NAME_ERROR }], value: null };
+  }
+  const name = raw.trim();
+  if (name.length < NAME_MIN_LENGTH || name.length > NAME_MAX_LENGTH) {
+    return { errors: [{ field: 'name', message: NAME_ERROR }], value: null };
+  }
+  return { errors: [], value: name };
+}
+
+function validateSport(raw: unknown): { errors: FieldError[]; value: Sport | null } {
+  if (typeof raw !== 'string' || !SPORTS.includes(raw as Sport)) {
+    return { errors: [{ field: 'sport', message: SPORT_ERROR }], value: null };
+  }
+  return { errors: [], value: raw as Sport };
+}
+
+/**
+ * logoUrl opcional: `undefined`/`null` → null (sin logo). Si viene string debe
+ * ser URL absoluta http/https de hasta 2048 caracteres. Devuelve value
+ * `undefined` cuando es INVÁLIDO (para distinguirlo de null = "sin logo").
+ */
+function validateLogoUrl(raw: unknown): {
+  errors: FieldError[];
+  value: string | null | undefined;
+} {
+  if (raw === undefined || raw === null) {
+    return { errors: [], value: null };
+  }
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > LOGO_URL_MAX_LENGTH) {
+    return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
+  }
+  return { errors: [], value: raw };
+}
+
+function validateEmail(raw: unknown): { errors: FieldError[]; value: string | null } {
+  if (typeof raw !== 'string') {
+    return { errors: [{ field: 'email', message: EMAIL_ERROR }], value: null };
+  }
+  const email = raw.trim().toLowerCase();
+  if (email.length === 0 || email.length > EMAIL_MAX_LENGTH || !EMAIL_PATTERN.test(email)) {
+    return { errors: [{ field: 'email', message: EMAIL_ERROR }], value: null };
+  }
+  return { errors: [], value: email };
+}
+
+function validateRole(raw: unknown): { errors: FieldError[]; value: MemberRole | null } {
+  if (typeof raw !== 'string' || !ROLES.includes(raw as MemberRole)) {
+    return { errors: [{ field: 'role', message: ROLE_ERROR }], value: null };
+  }
+  return { errors: [], value: raw as MemberRole };
+}
+
+export function validateCreateTeam(body: unknown): ValidationResult<CreateTeamInput> {
+  const record = asRecord(body);
+  const name = validateName(record.name);
+  const sport = validateSport(record.sport);
+  const logoUrl = validateLogoUrl(record.logoUrl);
+  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors];
+  if (name.value === null || sport.value === null || logoUrl.value === undefined) {
+    return { errors, value: null };
+  }
+  return {
+    errors: [],
+    value: { name: name.value, sport: sport.value, logoUrl: logoUrl.value ?? null },
+  };
+}
+
+export function validateUpdateTeam(body: unknown): ValidationResult<UpdateTeamInput> {
+  const record = asRecord(body);
+  const hasName = 'name' in record;
+  const hasSport = 'sport' in record;
+  const hasLogoUrl = 'logoUrl' in record;
+  if (!hasName && !hasSport && !hasLogoUrl) {
+    return { errors: [{ field: 'body', message: EMPTY_UPDATE_ERROR }], value: null };
+  }
+  const name = hasName ? validateName(record.name) : { errors: [], value: null };
+  const sport = hasSport ? validateSport(record.sport) : { errors: [], value: null };
+  const logoUrl = hasLogoUrl
+    ? validateLogoUrl(record.logoUrl)
+    : { errors: [], value: null };
+  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors];
+  const nameInvalid = hasName && name.value === null;
+  const sportInvalid = hasSport && sport.value === null;
+  const logoUrlInvalid = hasLogoUrl && logoUrl.value === undefined;
+  if (nameInvalid || sportInvalid || logoUrlInvalid) {
+    return { errors, value: null };
+  }
+  const value: UpdateTeamInput = {};
+  if (hasName) value.name = name.value ?? undefined;
+  if (hasSport) value.sport = sport.value ?? undefined;
+  if (hasLogoUrl) value.logoUrl = logoUrl.value ?? null;
+  return { errors: [], value };
+}
+
+export function validateAddMember(body: unknown): ValidationResult<AddMemberInput> {
+  const record = asRecord(body);
+  const email = validateEmail(record.email);
+  if (email.value === null) {
+    return { errors: email.errors, value: null };
+  }
+  return { errors: [], value: { email: email.value } };
+}
+
+export function validateChangeRole(body: unknown): ValidationResult<ChangeRoleInput> {
+  const record = asRecord(body);
+  const role = validateRole(record.role);
+  if (role.value === null) {
+    return { errors: role.errors, value: null };
+  }
+  return { errors: [], value: { role: role.value } };
+}
