@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'coverage/**', 'node_modules/**'] },
+  { ignores: ['dist/**', 'coverage/**', 'node_modules/**', '_wt/**'] },
   {
     files: ['**/*.{js,cjs,mjs}'],
     ...js.configs.recommended,
@@ -14,4 +14,11 @@ export default tseslint.config(
     },
   },
   ...tseslint.configs.recommended,
+  {
+    rules: {
+      // Los handlers de Express con aridad fija (error middleware = 4 args)
+      // necesitan parámetros sin usar: se marcan con prefijo '_'.
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+    },
+  },
 );

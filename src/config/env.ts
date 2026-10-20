@@ -27,10 +27,18 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       'DATABASE_URL es obligatoria (ej: postgresql://user:pass@host:5432/fenix_dev)',
     );
   }
+  if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
+    throw new Error(
+      'DATABASE_URL inválida: debe tener formato postgresql://usuario:clave@host:puerto/bd',
+    );
+  }
 
   const jwtSecret = source.JWT_SECRET?.trim();
   if (!jwtSecret) {
     throw new Error('JWT_SECRET es obligatorio (generá un valor largo y aleatorio)');
+  }
+  if (jwtSecret.length < 32) {
+    throw new Error('JWT_SECRET debe tener al menos 32 caracteres (generá uno largo y aleatorio)');
   }
 
   return { PORT: port, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret };

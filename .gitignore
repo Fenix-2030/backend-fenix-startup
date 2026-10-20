@@ -6,9 +6,8 @@ dist/
 coverage/
 
 # Env (nunca commitear secretos)
-.env
-.env.local
-.env.*.local
+.env*
+!.env.example
 
 # Logs
 *.log
