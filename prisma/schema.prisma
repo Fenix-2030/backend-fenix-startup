@@ -8,11 +8,36 @@ datasource db {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
+  id           String       @id @default(cuid())
+  email        String       @unique
   passwordHash String
   nombre       String
-  createdAt    DateTime @default(now())
+  createdAt    DateTime     @default(now())
+  teams        TeamMember[]
 
   @@map("users")
+}
+
+model Team {
+  id        String       @id @default(cuid())
+  name      String
+  sport     String // "futbol" | "basquetbol" | "otro" (validado en app)
+  logoUrl   String?
+  archived  Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  members   TeamMember[]
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  userId   String
+  role     String   @default("jugador") // "capitan" | "jugador"
+  joinedAt DateTime @default(now())
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
+  @@index([userId])
 }
