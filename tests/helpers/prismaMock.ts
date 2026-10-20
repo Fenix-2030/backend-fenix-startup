@@ -33,13 +33,30 @@ export interface StoredTeamMember {
   joinedAt: Date;
 }
 
+export interface StoredVenue {
+  id: string;
+  name: string;
+  sports: string[];
+  address: string;
+  city: string;
+  lat: number | null;
+  lng: number | null;
+  photos: string[];
+  archived: boolean;
+  ownerId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 const usersByEmail = new Map<string, StoredUser>();
 const usersById = new Map<string, StoredUser>();
 const teamsById = new Map<string, StoredTeam>();
 const teamMembersById = new Map<string, StoredTeamMember>();
+const venuesById = new Map<string, StoredVenue>();
 let idCounter = 0;
 let teamCounter = 0;
 let memberCounter = 0;
+let venueCounter = 0;
 let createError: Error | null = null;
 
 const FIXED_CREATED_AT = new Date('2026-10-20T12:00:00.000Z');
@@ -104,6 +121,29 @@ interface MockClient {
     }): Promise<StoredTeamMember>;
     count(args: { where: { teamId: string } }): Promise<number>;
   };
+  venue: {
+    create(args: {
+      data: {
+        name: string;
+        sports: string[];
+        address: string;
+        city: string;
+        lat?: number | null;
+        lng?: number | null;
+        photos?: string[];
+        ownerId: string;
+      };
+    }): Promise<StoredVenue>;
+    findUnique(args: { where: { id: string } }): Promise<StoredVenue | null>;
+    findMany(args: {
+      where?: Record<string, unknown>;
+      orderBy?: object;
+      skip?: number;
+      take?: number;
+    }): Promise<StoredVenue[]>;
+    update(args: { where: { id: string }; data: Partial<StoredVenue> }): Promise<StoredVenue>;
+    count(args: { where?: Record<string, unknown> }): Promise<number>;
+  };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T>;
 }
@@ -115,6 +155,75 @@ function findMember(teamId: string, userId: string): StoredTeamMember | null {
     }
   }
   return null;
+}
+
+/**
+ * Emula el where de `venue.findMany/count`: AND/OR anidados, `archived`,
+ * `ownerId`, `city: { contains, mode: 'insensitive' }` (case-insensitive) y
+ * `sports: { has }`. Un filtro no reconocido no matchea (fail-closed).
+ */
+function matchVenueFilters(venue: StoredVenue, filters: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filters)) {
+    if (key === 'AND') {
+      if (!Array.isArray(cond)) {
+        return false;
+      }
+      for (const sub of cond) {
+        if (!matchVenueFilters(venue, sub as Record<string, unknown>)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'OR') {
+      if (!Array.isArray(cond)) {
+        return false;
+      }
+      const any = cond.some((sub) => matchVenueFilters(venue, sub as Record<string, unknown>));
+      if (!any) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'archived') {
+      if (venue.archived !== cond) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'ownerId') {
+      if (venue.ownerId !== cond) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'city') {
+      const cityCond = cond as { contains?: string };
+      if (typeof cityCond?.contains === 'string') {
+        const needle = cityCond.contains.toLowerCase();
+        if (!venue.city.toLowerCase().includes(needle)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'sports') {
+      const sportsCond = cond as { has?: string };
+      if (typeof sportsCond?.has === 'string' && !venue.sports.includes(sportsCond.has)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[] {
+  if (!where || Object.keys(where).length === 0) {
+    return [...venuesById.values()];
+  }
+  return [...venuesById.values()].filter((venue) => matchVenueFilters(venue, where));
 }
 
 const prisma: MockClient = {
@@ -296,6 +405,74 @@ const prisma: MockClient = {
     },
   },
 
+  venue: {
+    async create(args: {
+      data: {
+        name: string;
+        sports: string[];
+        address: string;
+        city: string;
+        lat?: number | null;
+        lng?: number | null;
+        photos?: string[];
+        ownerId: string;
+      };
+    }): Promise<StoredVenue> {
+      venueCounter += 1;
+      const createdAt = new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
+      const venue: StoredVenue = {
+        id: `mock-venue-${venueCounter}`,
+        name: args.data.name,
+        sports: args.data.sports,
+        address: args.data.address,
+        city: args.data.city,
+        lat: args.data.lat ?? null,
+        lng: args.data.lng ?? null,
+        photos: args.data.photos ?? [],
+        archived: false,
+        ownerId: args.data.ownerId,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      venuesById.set(venue.id, venue);
+      return { ...venue };
+    },
+    async findUnique(args: { where: { id: string } }): Promise<StoredVenue | null> {
+      const venue = venuesById.get(args.where.id);
+      return venue ? { ...venue, sports: [...venue.sports], photos: [...venue.photos] } : null;
+    },
+    async findMany(args: {
+      where?: Record<string, unknown>;
+      orderBy?: object;
+      skip?: number;
+      take?: number;
+    }): Promise<StoredVenue[]> {
+      let venues = filterVenues(args.where);
+      // El servicio solo usa orderBy { createdAt: 'desc' } (contrato congelado).
+      venues.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      const skip = args.skip ?? 0;
+      const take = args.take;
+      if (take !== undefined) {
+        venues = venues.slice(skip, skip + take);
+      } else {
+        venues = venues.slice(skip);
+      }
+      return venues.map((venue) => ({ ...venue, sports: [...venue.sports], photos: [...venue.photos] }));
+    },
+    async update(args: { where: { id: string }; data: Partial<StoredVenue> }): Promise<StoredVenue> {
+      const venue = venuesById.get(args.where.id);
+      if (!venue) {
+        throw recordNotFoundError();
+      }
+      Object.assign(venue, args.data);
+      venue.updatedAt = FIXED_UPDATED_AT;
+      return { ...venue, sports: [...venue.sports], photos: [...venue.photos] };
+    },
+    async count(args: { where?: Record<string, unknown> }): Promise<number> {
+      return filterVenues(args.where).length;
+    },
+  },
+
   async $disconnect(): Promise<void> {},
 
   async $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T> {
@@ -310,9 +487,11 @@ export function __resetMockPrisma(): void {
   usersById.clear();
   teamsById.clear();
   teamMembersById.clear();
+  venuesById.clear();
   idCounter = 0;
   teamCounter = 0;
   memberCounter = 0;
+  venueCounter = 0;
   createError = null;
 }
 
@@ -334,6 +513,15 @@ export function __storedTeamById(id: string): StoredTeam | undefined {
 
 export function __storedTeamMembers(): StoredTeamMember[] {
   return [...teamMembersById.values()];
+}
+
+export function __storedVenues(): StoredVenue[] {
+  return [...venuesById.values()];
+}
+
+export function __storedVenueById(id: string): StoredVenue | undefined {
+  const venue = venuesById.get(id);
+  return venue ? { ...venue } : undefined;
 }
 
 /** Siembra un usuario registrado directamente en el store (sin bcrypt). */
@@ -379,4 +567,39 @@ export function __seedTeamMember(input: {
   };
   teamMembersById.set(member.id, member);
   return member;
+}
+
+/** Siembra una cancha directamente en el store (bypassa la validación de app). */
+export function __seedVenue(overrides: {
+  id?: string;
+  name: string;
+  sports?: string[];
+  address?: string;
+  city?: string;
+  lat?: number | null;
+  lng?: number | null;
+  photos?: string[];
+  archived?: boolean;
+  ownerId: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}): StoredVenue {
+  venueCounter += 1;
+  const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
+  const venue: StoredVenue = {
+    id: overrides.id ?? `mock-venue-${venueCounter}`,
+    name: overrides.name,
+    sports: overrides.sports ?? ['futbol'],
+    address: overrides.address ?? 'Av. Siempre Viva 742',
+    city: overrides.city ?? 'Córdoba',
+    lat: overrides.lat ?? null,
+    lng: overrides.lng ?? null,
+    photos: overrides.photos ?? [],
+    archived: overrides.archived ?? false,
+    ownerId: overrides.ownerId,
+    createdAt,
+    updatedAt: overrides.updatedAt ?? createdAt,
+  };
+  venuesById.set(venue.id, venue);
+  return venue;
 }

@@ -1,0 +1,340 @@
+import type { FieldError } from '../../utils/httpError';
+import { SPORTS, type Sport } from '../teams/validation';
+
+/**
+ * Validación de inputs del módulo de canchas (SCRUM-16). Los tokens de
+ * deporte son EXACTAMENTE los del wire-contract congelado (el mismo enum
+ * de SCRUM-15, importado para que no haya dos fuentes de verdad):
+ *   SportToken: 'futbol' | 'basquetbol' | 'otro'
+ *   sports: SportToken[] (1..3, sin repetidos)
+ */
+export interface ValidationResult<T> {
+  errors: FieldError[];
+  value: T | null;
+}
+
+export interface CreateVenueInput {
+  name: string;
+  sports: Sport[];
+  address: string;
+  city: string;
+  lat: number | null;
+  lng: number | null;
+  photos: string[];
+}
+
+export interface UpdateVenueInput {
+  name?: string;
+  sports?: Sport[];
+  address?: string;
+  city?: string;
+  lat?: number | null;
+  lng?: number | null;
+  photos?: string[];
+}
+
+export interface ListVenuesQuery {
+  city: string | null;
+  sport: Sport | null;
+  includeArchived: boolean;
+  limit: number;
+  offset: number;
+}
+
+const NAME_MAX_LENGTH = 80;
+const ADDRESS_MIN_LENGTH = 5;
+const ADDRESS_MAX_LENGTH = 200;
+const CITY_MAX_LENGTH = 100;
+const PHOTOS_MAX_COUNT = 5;
+const PHOTO_URL_MAX_LENGTH = 2048;
+const LIMIT_DEFAULT = 20;
+const LIMIT_MAX = 50;
+
+export const NAME_ERROR = 'El nombre debe tener entre 1 y 80 caracteres';
+export const SPORTS_ERROR =
+  'sports debe ser un array de 1 a 3 deportes ("futbol", "basquetbol" u "otro") sin repetidos';
+export const ADDRESS_ERROR = 'La dirección debe tener entre 5 y 200 caracteres';
+export const CITY_ERROR = 'La ciudad debe tener entre 1 y 100 caracteres';
+export const LAT_ERROR = 'lat debe ser un número entre -90 y 90';
+export const LNG_ERROR = 'lng debe ser un número entre -180 y 180';
+export const LAT_LNG_TOGETHER_ERROR = 'lat y lng deben enviarse juntos o ninguno';
+export const PHOTOS_ERROR =
+  'photos debe ser un array de hasta 5 URLs http(s) de hasta 2048 caracteres';
+export const EMPTY_UPDATE_ERROR = 'Debés enviar al menos un campo para actualizar';
+export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
+export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
+export const OFFSET_QUERY_ERROR = 'offset debe ser un entero mayor o igual a 0';
+export const CITY_QUERY_ERROR = 'city debe ser un texto';
+
+function asRecord(body: unknown): Record<string, unknown> {
+  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+}
+
+function validateTrimmedString(
+  raw: unknown,
+  field: string,
+  minLength: number,
+  maxLength: number,
+  message: string,
+): { errors: FieldError[]; value: string | null } {
+  if (typeof raw !== 'string') {
+    return { errors: [{ field, message }], value: null };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length < minLength || trimmed.length > maxLength) {
+    return { errors: [{ field, message }], value: null };
+  }
+  return { errors: [], value: trimmed };
+}
+
+function validateName(raw: unknown): { errors: FieldError[]; value: string | null } {
+  return validateTrimmedString(raw, 'name', 1, NAME_MAX_LENGTH, NAME_ERROR);
+}
+
+function validateAddress(raw: unknown): { errors: FieldError[]; value: string | null } {
+  return validateTrimmedString(raw, 'address', ADDRESS_MIN_LENGTH, ADDRESS_MAX_LENGTH, ADDRESS_ERROR);
+}
+
+function validateCity(raw: unknown): { errors: FieldError[]; value: string | null } {
+  return validateTrimmedString(raw, 'city', 1, CITY_MAX_LENGTH, CITY_ERROR);
+}
+
+/** sports: array de 1..3 tokens wire, sin repetidos; conserva el orden enviado. */
+function validateSports(raw: unknown): { errors: FieldError[]; value: Sport[] | null } {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) {
+    return { errors: [{ field: 'sports', message: SPORTS_ERROR }], value: null };
+  }
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string' || !SPORTS.includes(item as Sport) || seen.has(item)) {
+      return { errors: [{ field: 'sports', message: SPORTS_ERROR }], value: null };
+    }
+    seen.add(item);
+  }
+  return { errors: [], value: [...raw] as Sport[] };
+}
+
+/**
+ * lat/lng opcionales: `undefined`/`null` → null (sin coordenadas / limpiar).
+ * Si viene un número debe estar en rango; cualquier otra cosa → inválido
+ * (value `undefined` distingue "inválido" de null = "sin valor").
+ */
+function validateLat(raw: unknown): { errors: FieldError[]; value: number | null | undefined } {
+  if (raw === undefined || raw === null) {
+    return { errors: [], value: null };
+  }
+  if (typeof raw !== 'number' || Number.isNaN(raw) || raw < -90 || raw > 90) {
+    return { errors: [{ field: 'lat', message: LAT_ERROR }], value: undefined };
+  }
+  return { errors: [], value: raw };
+}
+
+function validateLng(raw: unknown): { errors: FieldError[]; value: number | null | undefined } {
+  if (raw === undefined || raw === null) {
+    return { errors: [], value: null };
+  }
+  if (typeof raw !== 'number' || Number.isNaN(raw) || raw < -180 || raw > 180) {
+    return { errors: [{ field: 'lng', message: LNG_ERROR }], value: undefined };
+  }
+  return { errors: [], value: raw };
+}
+
+/** Las URLs de fotos solo se VALIDAN (protocolo http/https + longitud); el BE nunca las fetchea (anti-SSRF). */
+function isHttpUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'http:' || url.protocol === 'https:';
+}
+
+/** photos opcional: ausente → []. Si viene: array de 0..5 URLs http(s) de hasta 2048. */
+function validatePhotos(raw: unknown): { errors: FieldError[]; value: string[] | null } {
+  if (raw === undefined) {
+    return { errors: [], value: [] };
+  }
+  if (!Array.isArray(raw) || raw.length > PHOTOS_MAX_COUNT) {
+    return { errors: [{ field: 'photos', message: PHOTOS_ERROR }], value: null };
+  }
+  for (const item of raw) {
+    if (
+      typeof item !== 'string' ||
+      item.length === 0 ||
+      item.length > PHOTO_URL_MAX_LENGTH ||
+      !isHttpUrl(item)
+    ) {
+      return { errors: [{ field: 'photos', message: PHOTOS_ERROR }], value: null };
+    }
+  }
+  return { errors: [], value: [...raw] };
+}
+
+export function validateCreateVenue(body: unknown): ValidationResult<CreateVenueInput> {
+  const record = asRecord(body);
+  const name = validateName(record.name);
+  const sports = validateSports(record.sports);
+  const address = validateAddress(record.address);
+  const city = validateCity(record.city);
+  const lat = validateLat(record.lat);
+  const lng = validateLng(record.lng);
+  const photos = validatePhotos(record.photos);
+  const errors = [
+    ...name.errors,
+    ...sports.errors,
+    ...address.errors,
+    ...city.errors,
+    ...lat.errors,
+    ...lng.errors,
+    ...photos.errors,
+  ];
+  const nameValue = name.value;
+  const sportsValue = sports.value;
+  const addressValue = address.value;
+  const cityValue = city.value;
+  const latValue = lat.value;
+  const lngValue = lng.value;
+  const photosValue = photos.value;
+  if (
+    nameValue === null ||
+    sportsValue === null ||
+    addressValue === null ||
+    cityValue === null ||
+    latValue === undefined ||
+    lngValue === undefined ||
+    photosValue === null
+  ) {
+    return { errors, value: null };
+  }
+  // Regla de creación: lat y lng van juntos o ninguno.
+  if ((latValue === null) !== (lngValue === null)) {
+    return { errors: [{ field: 'latLng', message: LAT_LNG_TOGETHER_ERROR }], value: null };
+  }
+  return {
+    errors: [],
+    value: {
+      name: nameValue,
+      sports: sportsValue,
+      address: addressValue,
+      city: cityValue,
+      lat: latValue,
+      lng: lngValue,
+      photos: photosValue,
+    },
+  };
+}
+
+export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenueInput> {
+  const record = asRecord(body);
+  const hasName = 'name' in record;
+  const hasSports = 'sports' in record;
+  const hasAddress = 'address' in record;
+  const hasCity = 'city' in record;
+  const hasLat = 'lat' in record;
+  const hasLng = 'lng' in record;
+  const hasPhotos = 'photos' in record;
+  if (!hasName && !hasSports && !hasAddress && !hasCity && !hasLat && !hasLng && !hasPhotos) {
+    return { errors: [{ field: 'body', message: EMPTY_UPDATE_ERROR }], value: null };
+  }
+  const name = hasName ? validateName(record.name) : { errors: [], value: null };
+  const sports = hasSports ? validateSports(record.sports) : { errors: [], value: null };
+  const address = hasAddress ? validateAddress(record.address) : { errors: [], value: null };
+  const city = hasCity ? validateCity(record.city) : { errors: [], value: null };
+  const lat = hasLat ? validateLat(record.lat) : { errors: [], value: null };
+  const lng = hasLng ? validateLng(record.lng) : { errors: [], value: null };
+  const photos = hasPhotos ? validatePhotos(record.photos) : { errors: [], value: null };
+  const errors = [
+    ...name.errors,
+    ...sports.errors,
+    ...address.errors,
+    ...city.errors,
+    ...lat.errors,
+    ...lng.errors,
+    ...photos.errors,
+  ];
+  const anyInvalid =
+    (hasName && name.value === null) ||
+    (hasSports && sports.value === null) ||
+    (hasAddress && address.value === null) ||
+    (hasCity && city.value === null) ||
+    (hasLat && lat.value === undefined) ||
+    (hasLng && lng.value === undefined) ||
+    (hasPhotos && photos.value === null);
+  if (anyInvalid) {
+    return { errors, value: null };
+  }
+  const value: UpdateVenueInput = {};
+  if (hasName) value.name = name.value ?? undefined;
+  if (hasSports) value.sports = sports.value ?? undefined;
+  if (hasAddress) value.address = address.value ?? undefined;
+  if (hasCity) value.city = city.value ?? undefined;
+  if (hasLat) value.lat = lat.value; // number | null: null limpia el campo
+  if (hasLng) value.lng = lng.value;
+  if (hasPhotos) value.photos = photos.value ?? undefined;
+  return { errors: [], value };
+}
+
+function parseInteger(raw: unknown): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    return null;
+  }
+  return parsed;
+}
+
+export function validateListVenuesQuery(query: Record<string, unknown>): ValidationResult<ListVenuesQuery> {
+  const errors: FieldError[] = [];
+
+  const cityRaw = query.city;
+  let city: string | null = null;
+  if (cityRaw !== undefined) {
+    if (typeof cityRaw !== 'string') {
+      errors.push({ field: 'city', message: CITY_QUERY_ERROR });
+    } else {
+      const trimmed = cityRaw.trim();
+      city = trimmed.length > 0 ? trimmed : null; // vacío = sin filtro (leniente)
+    }
+  }
+
+  const sportRaw = query.sport;
+  let sport: Sport | null = null;
+  if (sportRaw !== undefined) {
+    if (typeof sportRaw !== 'string' || !SPORTS.includes(sportRaw as Sport)) {
+      errors.push({ field: 'sport', message: SPORT_QUERY_ERROR });
+    } else {
+      sport = sportRaw as Sport;
+    }
+  }
+
+  // includeArchived leniente (mismo patrón que teams): solo 'true' activa.
+  const includeArchived = query.includeArchived === 'true';
+
+  let limit = LIMIT_DEFAULT;
+  if (query.limit !== undefined) {
+    const parsed = parseInteger(query.limit);
+    if (parsed === null || parsed < 1 || parsed > LIMIT_MAX) {
+      errors.push({ field: 'limit', message: LIMIT_QUERY_ERROR });
+    } else {
+      limit = parsed;
+    }
+  }
+
+  let offset = 0;
+  if (query.offset !== undefined) {
+    const parsed = parseInteger(query.offset);
+    if (parsed === null) {
+      errors.push({ field: 'offset', message: OFFSET_QUERY_ERROR });
+    } else {
+      offset = parsed;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { errors, value: null };
+  }
+  return { errors: [], value: { city, sport, includeArchived, limit, offset } };
+}
