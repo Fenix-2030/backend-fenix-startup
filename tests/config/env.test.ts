@@ -14,6 +14,9 @@ describe('loadEnv', () => {
       PORT: 4000,
       DATABASE_URL: validSource.DATABASE_URL,
       JWT_SECRET: VALID_JWT_SECRET,
+      NODE_ENV: 'development',
+      CORS_ORIGINS: ['http://localhost:5173'],
+      COOKIE_SECURE: false,
     });
   });
 
@@ -68,6 +71,45 @@ describe('loadEnv', () => {
   it('lanza error si JWT_SECRET tiene menos de 32 caracteres', () => {
     expect(() => loadEnv({ ...validSource, JWT_SECRET: 'a'.repeat(31) })).toThrow(
       /al menos 32 caracteres/,
+    );
+  });
+
+  it('NODE_ENV por defecto es "development"', () => {
+    expect(loadEnv(validSource).NODE_ENV).toBe('development');
+    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).NODE_ENV).toBe('production');
+  });
+
+  it('CORS_ORIGINS: parsea lista separada por coma, con trim y filtrando vacíos', () => {
+    const env = loadEnv({
+      ...validSource,
+      CORS_ORIGINS: ' https://app.fenix.com, http://localhost:5173 ,',
+    });
+    expect(env.CORS_ORIGINS).toEqual(['https://app.fenix.com', 'http://localhost:5173']);
+  });
+
+  it.each(['ftp://x.com', 'localhost:5173', 'no-es-url'])(
+    'CORS_ORIGINS inválida lanza error: %s',
+    (origin) => {
+      expect(() => loadEnv({ ...validSource, CORS_ORIGINS: origin })).toThrow(
+        /CORS_ORIGINS inválida/,
+      );
+    },
+  );
+
+  it('COOKIE_SECURE: deriva de NODE_ENV=production y permite override explícito', () => {
+    expect(loadEnv(validSource).COOKIE_SECURE).toBe(false);
+    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).COOKIE_SECURE).toBe(true);
+    expect(
+      loadEnv({ ...validSource, NODE_ENV: 'production', COOKIE_SECURE: 'false' }).COOKIE_SECURE,
+    ).toBe(false);
+    expect(
+      loadEnv({ ...validSource, NODE_ENV: 'development', COOKIE_SECURE: 'true' }).COOKIE_SECURE,
+    ).toBe(true);
+  });
+
+  it('COOKIE_SECURE con valor inválido lanza error', () => {
+    expect(() => loadEnv({ ...validSource, COOKIE_SECURE: 'yes' })).toThrow(
+      /COOKIE_SECURE inválido/,
     );
   });
 });
