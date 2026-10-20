@@ -64,3 +64,31 @@ export function verifyRefreshToken(token: string, secret: string): RefreshTokenC
   }
   return { sub: claims.sub, type: 'refresh' };
 }
+
+/**
+ * Verifica firma, expiración, forma del payload y el claim type='access'.
+ * Igual que el refresh: fail-closed, cualquier fallo responde el MISMO 401.
+ * Un refresh token jamás se acepta como access (y viceversa).
+ */
+export function verifyAccessToken(token: string, secret: string): AccessTokenClaims {
+  let decoded: unknown;
+  try {
+    decoded = jwt.verify(token, secret, { algorithms: [HS256] });
+  } catch {
+    throw new ApiError(401, INVALID_SESSION_MESSAGE);
+  }
+  if (typeof decoded !== 'object' || decoded === null) {
+    throw new ApiError(401, INVALID_SESSION_MESSAGE);
+  }
+  const claims = decoded as { sub?: unknown; email?: unknown; type?: unknown };
+  if (
+    claims.type !== 'access' ||
+    typeof claims.sub !== 'string' ||
+    claims.sub.length === 0 ||
+    typeof claims.email !== 'string' ||
+    claims.email.length === 0
+  ) {
+    throw new ApiError(401, INVALID_SESSION_MESSAGE);
+  }
+  return { sub: claims.sub, email: claims.email, type: 'access' };
+}
