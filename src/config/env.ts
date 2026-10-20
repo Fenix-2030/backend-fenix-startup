@@ -7,9 +7,19 @@ export interface Env {
   PORT: number;
   DATABASE_URL: string;
   JWT_SECRET: string;
+  NODE_ENV: string;
+  /** Origenes permitidos para CORS (con credentials). Default dev: localhost:5173. */
+  CORS_ORIGINS: string[];
+  /**
+   * La cookie refresh usa Secure + SameSite=None cuando es true (prod con
+   * frontend en otro dominio). Default: derivado de NODE_ENV=production.
+   */
+  COOKIE_SECURE: boolean;
 }
 
 const DEFAULT_PORT = 3000;
+const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
+const CORS_ORIGIN_PATTERN = /^https?:\/\/\S+$/;
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   let port = DEFAULT_PORT;
@@ -41,5 +51,37 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error('JWT_SECRET debe tener al menos 32 caracteres (generá uno largo y aleatorio)');
   }
 
-  return { PORT: port, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret };
+  const nodeEnv = source.NODE_ENV?.trim() || 'development';
+
+  const corsOriginsRaw = source.CORS_ORIGINS?.trim();
+  const corsOrigins = corsOriginsRaw
+    ? corsOriginsRaw
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter((origin) => origin.length > 0)
+    : [DEFAULT_CORS_ORIGIN];
+  for (const origin of corsOrigins) {
+    if (!CORS_ORIGIN_PATTERN.test(origin)) {
+      throw new Error(`CORS_ORIGINS inválida: "${origin}" debe ser una URL http(s) absoluta`);
+    }
+  }
+
+  let cookieSecure = nodeEnv === 'production';
+  const cookieSecureRaw = source.COOKIE_SECURE?.trim();
+  if (cookieSecureRaw === 'true') {
+    cookieSecure = true;
+  } else if (cookieSecureRaw === 'false') {
+    cookieSecure = false;
+  } else if (cookieSecureRaw) {
+    throw new Error('COOKIE_SECURE inválido: debe ser "true" o "false"');
+  }
+
+  return {
+    PORT: port,
+    DATABASE_URL: databaseUrl,
+    JWT_SECRET: jwtSecret,
+    NODE_ENV: nodeEnv,
+    CORS_ORIGINS: corsOrigins,
+    COOKIE_SECURE: cookieSecure,
+  };
 }

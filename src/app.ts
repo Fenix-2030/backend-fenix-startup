@@ -1,9 +1,16 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
 import express from 'express';
+import { authRouter } from './modules/auth/routes';
+import { ApiError } from './utils/httpError';
+
+const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 
 /**
  * Middleware de manejo de errores: responde SIEMPRE JSON consistente, sin
  * stack traces ni rutas locales en producción. Los errores de parseo de JSON
- * (express.json con body malformado) responden 400; el resto, 500 genérico.
+ * (express.json con body malformado) responden 400; los ApiError responden
+ * su status con el envelope; el resto, 500 genérico.
  */
 export function errorHandler(
   err: unknown,
@@ -11,6 +18,15 @@ export function errorHandler(
   res: express.Response,
   _next: express.NextFunction,
 ): void {
+  if (err instanceof ApiError) {
+    const payload: Record<string, unknown> = { status: 'error', message: err.message };
+    if (err.errors) {
+      payload.errors = err.errors;
+    }
+    res.status(err.status).json(payload);
+    return;
+  }
+
   const isParseError =
     typeof err === 'object' &&
     err !== null &&
@@ -32,18 +48,43 @@ export function errorHandler(
   res.status(500).json(payload);
 }
 
+export interface AppOptions {
+  /** Orígenes CORS permitidos (con credentials). Default: localhost:5173 (dev). */
+  corsOrigins?: string[];
+  /** Cookie refresh con Secure + SameSite=None (prod, dominios distintos). */
+  cookieSecure?: boolean;
+  /** Secreto HS256. En prod lo valida loadEnv (fail-fast); acá es inyectable para tests. */
+  jwtSecret?: string;
+}
+
 /**
  * Factory de la aplicación Express. No arranca el servidor ni lee env vars:
- * permite testear la app sin bindear un puerto (supertest).
+ * permite testear la app sin bindear un puerto (supertest). La config de
+ * entorno real se inyecta desde src/index.ts vía loadEnv().
  */
-export function createApp(): express.Express {
+export function createApp(options: AppOptions = {}): express.Express {
   const app = express();
 
+  app.use(
+    cors({
+      origin: options.corsOrigins ?? [DEFAULT_CORS_ORIGIN],
+      credentials: true,
+    }),
+  );
   app.use(express.json());
+  app.use(cookieParser());
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
+
+  app.use(
+    '/api/auth',
+    authRouter({
+      jwtSecret: options.jwtSecret ?? '',
+      cookieSecure: options.cookieSecure ?? false,
+    }),
+  );
 
   // Handler 404 genérico: responde JSON consistente en rutas inexistentes.
   app.use((_req, res) => {
