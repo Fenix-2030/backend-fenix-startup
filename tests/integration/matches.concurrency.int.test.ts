@@ -59,6 +59,9 @@ describeIntegration('Concurrencia de transiciones de partidos (SCRUM-39, AC-14/A
       expect([200, 409]).toContain(acc.status);
       expect(final).toBe('cancelado');
       if (acc.status === 200) {
+        // SCRUM-42: el 200 refleja el estado escrito por ESTA transición, aunque
+        // el cancel concurrente termine después (serial accept→cancel).
+        expect(acc.body.data.status).toBe('confirmado');
         outcomes.acceptFirst += 1;
       } else {
         expect(acc.body.message).toBe('El partido ya no está pendiente de respuesta');
