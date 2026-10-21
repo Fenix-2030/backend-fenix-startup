@@ -1,22 +1,26 @@
 import { ApiError } from '../../utils/httpError';
+import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide, type MatchStatus } from './validation';
 
 /**
- * Serialización REAL de partidos — shapes EXACTOS del wire-contract congelado
- * en SCRUM-17 (match-path):
- *   MatchTeamView:  { id, name, sport, logoUrl }        // equipo resumido
- *   MatchVenueView: { id, name, address, city }         // cancha resumida
- *   MatchSummary:   { id, sport, status, startAt, endAt, venue, teams, ownerId, createdAt }
+ * Serialización REAL de partidos — shapes del wire-contract de SCRUM-17 con el
+ * delta ADITIVO de SCRUM-39 (match-path):
+ *   MatchTeamView:  { id, name, sport, logoUrl, side }   // side: 'proponente'|'rival'|null (null = legado)
+ *   MatchVenueView: { id, name, address, city }
+ *   MatchViewer:    { isOwner, myTeamSide, canAccept, canReject, canCancel }
+ *   MatchSummary:   { id, sport, status, startAt, endAt, venue, teams, ownerId, createdAt, viewer }
  *   MatchDetail:    { id, sport, status, startAt, endAt, createdAt, updatedAt,
- *                     venue, teams, owner: { id, email, name } }
- * Fechas en ISO 8601 UTC (toISOString). El campo de BD `User.nombre` se
- * serializa como `name` (convención wire real de SCRUM-15). NUNCA se expone
- * `passwordHash` ni datos de usuarios ajenos.
+ *                     venue, teams, ownerId, owner: { id, email, name }, viewer }
+ * `teams` se ordena determinísticamente: proponente, rival, legado (por id).
+ * Fechas en ISO 8601 UTC. `User.nombre` se serializa como `name`. NUNCA se
+ * expone `passwordHash` ni datos de usuarios ajenos.
+ * `viewer` es una PISTA para la UI: el servidor sigue siendo la autoridad.
  */
 export interface MatchTeamView {
   id: string;
   name: string;
   sport: string;
   logoUrl: string | null;
+  side: MatchSide | null;
 }
 
 export interface MatchVenueView {
@@ -24,6 +28,14 @@ export interface MatchVenueView {
   name: string;
   address: string;
   city: string;
+}
+
+export interface MatchViewerView {
+  isOwner: boolean;
+  myTeamSide: MatchSide | null;
+  canAccept: boolean;
+  canReject: boolean;
+  canCancel: boolean;
 }
 
 export interface MatchSummaryView {
@@ -36,6 +48,7 @@ export interface MatchSummaryView {
   teams: MatchTeamView[];
   ownerId: string;
   createdAt: string;
+  viewer: MatchViewerView;
 }
 
 export interface MatchOwnerView {
@@ -54,14 +67,15 @@ export interface MatchDetailView {
   updatedAt: string;
   venue: MatchVenueView;
   teams: MatchTeamView[];
-  /** AC-01 exige `ownerId` en la respuesta; owner.id ya lo expone igual. */
   ownerId: string;
   owner: MatchOwnerView;
+  viewer: MatchViewerView;
 }
 
 export interface MatchTeamRow {
   matchId: string;
   teamId: string;
+  side?: string | null;
   team?: MatchTeamDataRow | null;
 }
 
@@ -99,6 +113,76 @@ export interface MatchRow {
   teams?: MatchTeamRow[];
 }
 
+/** Membresía del usuario actual en un equipo del partido (para `viewer`). */
+export interface ViewerMembershipRow {
+  teamId: string;
+  role: string;
+}
+
+/** Normaliza el token persistido: cualquier valor fuera del enum se trata como legado (null). */
+export function toMatchSide(raw: string | null | undefined): MatchSide | null {
+  return typeof raw === 'string' && MATCH_SIDES.includes(raw as MatchSide) ? (raw as MatchSide) : null;
+}
+
+function sideRank(side: MatchSide | null): number {
+  if (side === 'proponente') return 0;
+  if (side === 'rival') return 1;
+  return 2;
+}
+
+/** Enlace del equipo con el lado dado (`undefined` si no existe — p. ej. legado). */
+export function findTeamBySide(match: MatchRow, side: MatchSide): MatchTeamRow | undefined {
+  return (match.teams ?? []).find((t) => toMatchSide(t.side) === side);
+}
+
+/**
+ * ¿El usuario es capitán del equipo con `side='rival'`? El rival se identifica
+ * por el lado PERSISTIDO, nunca deduciéndolo de la capitanía actual.
+ */
+export function isRivalCaptain(match: MatchRow, memberships: ViewerMembershipRow[]): boolean {
+  const rival = findTeamBySide(match, 'rival');
+  if (!rival) {
+    return false;
+  }
+  return memberships.some((m) => m.teamId === rival.teamId && m.role === 'capitan');
+}
+
+/**
+ * Bloque `viewer` (SCRUM-39 §8). `memberships` = membresías del usuario actual
+ * (cualquier equipo; solo cuentan las de equipos del partido).
+ */
+export function toMatchViewer(
+  match: MatchRow,
+  userId: string,
+  memberships: ViewerMembershipRow[],
+): MatchViewerView {
+  const isOwner = match.ownerId === userId;
+  const rivalCaptain = isRivalCaptain(match, memberships);
+  const myTeamIds = new Set(memberships.map((m) => m.teamId));
+  const proponent = findTeamBySide(match, 'proponente');
+  const rival = findTeamBySide(match, 'rival');
+  const inProponent = proponent !== undefined && myTeamIds.has(proponent.teamId);
+  const inRival = rival !== undefined && myTeamIds.has(rival.teamId);
+
+  let myTeamSide: MatchSide | null = null;
+  if (inProponent && inRival) {
+    myTeamSide = rivalCaptain ? 'rival' : 'proponente';
+  } else if (inRival) {
+    myTeamSide = 'rival';
+  } else if (inProponent) {
+    myTeamSide = 'proponente';
+  }
+
+  const pending = match.status === 'propuesto';
+  return {
+    isOwner,
+    myTeamSide,
+    canAccept: pending && rivalCaptain,
+    canReject: pending && rivalCaptain,
+    canCancel: isOwner && CANCELLABLE_STATUSES.includes(match.status as MatchStatus),
+  };
+}
+
 export function toMatchTeamView(matchTeam: MatchTeamRow): MatchTeamView {
   if (!matchTeam.team) {
     // Con FK match_teams → Team un enlace siempre tiene equipo; esto es solo
@@ -110,7 +194,15 @@ export function toMatchTeamView(matchTeam: MatchTeamRow): MatchTeamView {
     name: matchTeam.team.name,
     sport: matchTeam.team.sport,
     logoUrl: matchTeam.team.logoUrl,
+    side: toMatchSide(matchTeam.side),
   };
+}
+
+/** Equipos ordenados: proponente, rival y legados (desempate por id). */
+export function toMatchTeamViews(teams: MatchTeamRow[] | undefined): MatchTeamView[] {
+  return (teams ?? [])
+    .map(toMatchTeamView)
+    .sort((a, b) => sideRank(a.side) - sideRank(b.side) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export function toMatchVenueView(venue: MatchVenueRow | null | undefined): MatchVenueView {
@@ -121,7 +213,7 @@ export function toMatchVenueView(venue: MatchVenueRow | null | undefined): Match
   return { id: venue.id, name: venue.name, address: venue.address, city: venue.city };
 }
 
-export function toMatchSummary(match: MatchRow): MatchSummaryView {
+export function toMatchSummary(match: MatchRow, viewer: MatchViewerView): MatchSummaryView {
   return {
     id: match.id,
     sport: match.sport,
@@ -129,13 +221,18 @@ export function toMatchSummary(match: MatchRow): MatchSummaryView {
     startAt: match.startAt.toISOString(),
     endAt: match.endAt.toISOString(),
     venue: toMatchVenueView(match.venue),
-    teams: (match.teams ?? []).map(toMatchTeamView),
+    teams: toMatchTeamViews(match.teams),
     ownerId: match.ownerId,
     createdAt: match.createdAt.toISOString(),
+    viewer,
   };
 }
 
-export function toMatchDetail(match: MatchRow, owner: MatchOwnerRow | null | undefined): MatchDetailView {
+export function toMatchDetail(
+  match: MatchRow,
+  owner: MatchOwnerRow | null | undefined,
+  viewer: MatchViewerView,
+): MatchDetailView {
   if (!owner) {
     // Con FK matches → users un partido siempre tiene owner; defensivo.
     throw new ApiError(500, 'Inconsistencia de datos: partido sin dueño');
@@ -149,8 +246,9 @@ export function toMatchDetail(match: MatchRow, owner: MatchOwnerRow | null | und
     createdAt: match.createdAt.toISOString(),
     updatedAt: match.updatedAt.toISOString(),
     venue: toMatchVenueView(match.venue),
-    teams: (match.teams ?? []).map(toMatchTeamView),
+    teams: toMatchTeamViews(match.teams),
     ownerId: match.ownerId,
     owner: { id: owner.id, email: owner.email, name: owner.nombre },
+    viewer,
   };
 }

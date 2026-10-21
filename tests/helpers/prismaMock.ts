@@ -5,8 +5,12 @@
  * findUnique/findMany/update/updateMany/delete/count en memoria y
  * $transaction interactivo.
  *
- * La integración real contra Postgres localhost (`TEST_DATABASE_URL`,
- * schema fenix_test) queda documentada como pendiente en el PR.
+ * SCRUM-39: `match.findMany/count/updateMany` evalúan el `where` de Prisma
+ * (subset usado por el servicio: id, ownerId, status, AND/OR y relaciones
+ * `teams.some.{side, team.members.some.{userId, role}}`). Un filtro no
+ * soportado LANZA (fail-closed: el test se entera) y `match.findMany` sin
+ * `where` también lanza (AC-17: prohibido listar sin filtro SQL).
+ * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
 export interface StoredUser {
   id: string;
@@ -64,6 +68,7 @@ export interface StoredMatch {
 export interface StoredMatchTeam {
   matchId: string;
   teamId: string;
+  side: string | null;
 }
 
 const usersByEmail = new Map<string, StoredUser>();
@@ -125,8 +130,9 @@ interface MockClient {
       where: { teamId_userId: { teamId: string; userId: string } };
     }): Promise<StoredTeamMember | null>;
     findMany(args: {
-      where?: { teamId?: string; userId?: string };
+      where?: { teamId?: string | { in: string[] }; userId?: string };
       include?: { team?: boolean | object; user?: boolean | object };
+      select?: object;
       orderBy?: object;
     }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]>;
     update(args: {
@@ -180,11 +186,19 @@ interface MockClient {
       where: { id: string };
       include?: MatchIncludeArgs;
     }): Promise<(StoredMatch & MatchIncludes) | null>;
-    findMany(args: { include?: MatchIncludeArgs }): Promise<(StoredMatch & MatchIncludes)[]>;
+    findMany(args: {
+      where?: Record<string, unknown>;
+      include?: MatchIncludeArgs;
+      orderBy?: Record<string, 'asc' | 'desc'>[];
+      skip?: number;
+      take?: number;
+    }): Promise<(StoredMatch & MatchIncludes)[]>;
+    count(args: { where?: Record<string, unknown> }): Promise<number>;
     update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch>;
+    updateMany(args: { where: Record<string, unknown>; data: Partial<StoredMatch> }): Promise<{ count: number }>;
   };
   matchTeam: {
-    create(args: { data: { matchId: string; teamId: string } }): Promise<StoredMatchTeam>;
+    create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam>;
     deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
   };
   $disconnect(): Promise<void>;
@@ -278,6 +292,110 @@ function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[]
     return [...venuesById.values()];
   }
   return [...venuesById.values()].filter((venue) => matchVenueFilters(venue, where));
+}
+
+/** Evalúa un filtro escalar de Prisma: igualdad o `{ in: [...] }`. */
+function matchScalar(value: unknown, cond: unknown): boolean {
+  if (typeof cond === 'object' && cond !== null) {
+    const keys = Object.keys(cond);
+    if (keys.length === 1 && keys[0] === 'in' && Array.isArray((cond as { in: unknown[] }).in)) {
+      return (cond as { in: unknown[] }).in.includes(value);
+    }
+    throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
+  }
+  return value === cond;
+}
+
+/** `team: { members: { some: { userId, role? } } }` (subset usado por matches). */
+function matchTeamFilter(teamId: string, filter: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filter)) {
+    if (key !== 'members') {
+      throw new Error(`prismaMock: filtro de team no soportado: ${key}`);
+    }
+    const some = (cond as { some?: Record<string, unknown> }).some;
+    if (!some) {
+      throw new Error('prismaMock: members solo soporta { some }');
+    }
+    const any = [...teamMembersById.values()].some((member) => {
+      if (member.teamId !== teamId) return false;
+      for (const [mKey, mCond] of Object.entries(some)) {
+        if (mKey !== 'userId' && mKey !== 'role') {
+          throw new Error(`prismaMock: filtro de member no soportado: ${mKey}`);
+        }
+        if (!matchScalar(member[mKey as 'userId' | 'role'], mCond)) return false;
+      }
+      return true;
+    });
+    if (!any) return false;
+  }
+  return true;
+}
+
+/** `teams: { some: { side?, teamId?, team? } }`. */
+function matchMatchTeamFilter(link: StoredMatchTeam, filter: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filter)) {
+    if (key === 'side' || key === 'teamId') {
+      if (!matchScalar(link[key], cond)) return false;
+      continue;
+    }
+    if (key === 'team') {
+      if (!matchTeamFilter(link.teamId, cond as Record<string, unknown>)) return false;
+      continue;
+    }
+    throw new Error(`prismaMock: filtro de match_teams no soportado: ${key}`);
+  }
+  return true;
+}
+
+/**
+ * Emula el `where` de match (findMany/count/updateMany): id, ownerId, status
+ * (igualdad o `in`), AND/OR y `teams.some`. Filtro desconocido → lanza.
+ */
+function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(where)) {
+    if (key === 'AND' || key === 'OR') {
+      if (!Array.isArray(cond)) {
+        throw new Error(`prismaMock: ${key} debe ser array`);
+      }
+      const results = cond.map((sub) => matchMatchWhere(match, sub as Record<string, unknown>));
+      if (key === 'AND' ? !results.every(Boolean) : !results.some(Boolean)) return false;
+      continue;
+    }
+    if (key === 'id' || key === 'ownerId' || key === 'status') {
+      if (!matchScalar(match[key], cond)) return false;
+      continue;
+    }
+    if (key === 'teams') {
+      const some = (cond as { some?: Record<string, unknown> }).some;
+      if (!some) {
+        throw new Error('prismaMock: teams solo soporta { some }');
+      }
+      if (!findMatchTeams(match.id).some((link) => matchMatchTeamFilter(link, some))) return false;
+      continue;
+    }
+    throw new Error(`prismaMock: filtro de match no soportado: ${key}`);
+  }
+  return true;
+}
+
+function filterMatches(where: Record<string, unknown> | undefined): StoredMatch[] {
+  return [...matchesById.values()].filter((match) => matchMatchWhere(match, where ?? {}));
+}
+
+/** Orden de match: soporta `[{ campo: 'asc'|'desc' }, ...]` sobre campos escalares. */
+function compareMatches(a: StoredMatch, b: StoredMatch, orderBy: Record<string, 'asc' | 'desc'>[]): number {
+  for (const clause of orderBy) {
+    for (const [field, dir] of Object.entries(clause)) {
+      const av = a[field as keyof StoredMatch];
+      const bv = b[field as keyof StoredMatch];
+      const an = av instanceof Date ? av.getTime() : av;
+      const bn = bv instanceof Date ? bv.getTime() : bv;
+      if (an === bn) continue;
+      const cmp = an < bn ? -1 : 1;
+      return dir === 'desc' ? -cmp : cmp;
+    }
+  }
+  return 0;
 }
 
 function findMatchTeams(matchId: string): StoredMatchTeam[] {
@@ -398,14 +516,16 @@ const prisma: MockClient = {
       return member ? { ...member } : null;
     },
     async findMany(args: {
-      where?: { teamId?: string; userId?: string };
+      where?: { teamId?: string | { in: string[] }; userId?: string };
       include?: { team?: boolean | object; user?: boolean | object };
+      select?: object;
       orderBy?: object;
     }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]> {
       const where = args.where ?? {};
       let members = [...teamMembersById.values()];
       if (where.teamId !== undefined) {
-        members = members.filter((m) => m.teamId === where.teamId);
+        const teamCond = where.teamId;
+        members = members.filter((m) => matchScalar(m.teamId, teamCond));
       }
       if (where.userId !== undefined) {
         members = members.filter((m) => m.userId === where.userId);
@@ -587,8 +707,25 @@ const prisma: MockClient = {
       }
       return attachMatchIncludes(match, args.include);
     },
-    async findMany(args: { include?: MatchIncludeArgs }): Promise<(StoredMatch & MatchIncludes)[]> {
-      return [...matchesById.values()].map((match) => attachMatchIncludes(match, args.include));
+    async findMany(args: {
+      where?: Record<string, unknown>;
+      include?: MatchIncludeArgs;
+      orderBy?: Record<string, 'asc' | 'desc'>[];
+      skip?: number;
+      take?: number;
+    }): Promise<(StoredMatch & MatchIncludes)[]> {
+      if (!args.where || Object.keys(args.where).length === 0) {
+        // AC-17 (SCRUM-39): prohibido listar partidos sin filtro SQL.
+        throw new Error('prismaMock: match.findMany sin where está prohibido (SCRUM-39 AC-17)');
+      }
+      const orderBy = args.orderBy ?? [];
+      let rows = filterMatches(args.where).sort((a, b) => compareMatches(a, b, orderBy));
+      const skip = args.skip ?? 0;
+      rows = args.take !== undefined ? rows.slice(skip, skip + args.take) : rows.slice(skip);
+      return rows.map((match) => attachMatchIncludes(match, args.include));
+    },
+    async count(args: { where?: Record<string, unknown> }): Promise<number> {
+      return filterMatches(args.where).length;
     },
     async update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch> {
       const match = matchesById.get(args.where.id);
@@ -599,17 +736,29 @@ const prisma: MockClient = {
       match.updatedAt = FIXED_UPDATED_AT;
       return { ...match };
     },
+    async updateMany(args: {
+      where: Record<string, unknown>;
+      data: Partial<StoredMatch>;
+    }): Promise<{ count: number }> {
+      // Síncrono dentro de la llamada: emula la atomicidad del UPDATE ... WHERE.
+      const targets = filterMatches(args.where);
+      for (const match of targets) {
+        Object.assign(match, args.data);
+        match.updatedAt = FIXED_UPDATED_AT;
+      }
+      return { count: targets.length };
+    },
   },
 
   matchTeam: {
-    async create(args: { data: { matchId: string; teamId: string } }): Promise<StoredMatchTeam> {
+    async create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam> {
       const { matchId, teamId } = args.data;
       const key = `${matchId}\u0000${teamId}`;
       if (matchTeamsById.has(key)) {
         // PK compuesta @@id([matchId, teamId]) de match_teams.
         throw uniqueConstraintError('matchId_teamId');
       }
-      const link: StoredMatchTeam = { matchId, teamId };
+      const link: StoredMatchTeam = { matchId, teamId, side: args.data.side ?? null };
       matchTeamsById.set(key, link);
       return { ...link };
     },
@@ -801,9 +950,16 @@ export function __seedMatch(overrides: {
   return match;
 }
 
-/** Siembra un enlace match_teams directamente en el store (sin chequeo de PK). */
-export function __seedMatchTeam(input: { matchId: string; teamId: string }): StoredMatchTeam {
-  const link: StoredMatchTeam = { matchId: input.matchId, teamId: input.teamId };
+/**
+ * Siembra un enlace match_teams directamente en el store (sin chequeo de PK).
+ * `side` omitido → null (partido legado de SCRUM-17).
+ */
+export function __seedMatchTeam(input: {
+  matchId: string;
+  teamId: string;
+  side?: string | null;
+}): StoredMatchTeam {
+  const link: StoredMatchTeam = { matchId: input.matchId, teamId: input.teamId, side: input.side ?? null };
   matchTeamsById.set(`${link.matchId}\u0000${link.teamId}`, link);
   return link;
 }

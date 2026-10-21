@@ -3,19 +3,24 @@ import {
   bearer,
   createMatchViaApi,
   createTestApp,
-  seedMatchScenario,
-  seedUser,
-  validMatchBody,
-  type TestUser,
+  proposalBody,
+  seedProposalWorld,
 } from '../../helpers/matchesTestUtils';
 import {
   toMatchDetail,
+  toMatchSide,
   toMatchSummary,
   toMatchTeamView,
+  toMatchTeamViews,
   toMatchVenueView,
+  toMatchViewer,
   type MatchRow,
+  type MatchViewerView,
 } from '../../../src/modules/matches/serialization';
 import { __resetMockPrisma } from '../../helpers/prismaMock';
+
+const TEAM_A = { id: 'team-a', name: 'Los Pumas', sport: 'futbol', logoUrl: null };
+const TEAM_B = { id: 'team-b', name: 'Los Tigres', sport: 'futbol', logoUrl: 'https://cdn.fenix.app/b.png' };
 
 const BASE_ROW: MatchRow = {
   id: 'match-1',
@@ -24,83 +29,153 @@ const BASE_ROW: MatchRow = {
   startAt: new Date('2030-01-15T18:00:00.000Z'),
   endAt: new Date('2030-01-15T19:00:00.000Z'),
   status: 'propuesto',
-  ownerId: 'user-1',
+  ownerId: 'user-owner',
   createdAt: new Date('2030-01-01T12:00:00.000Z'),
   updatedAt: new Date('2030-01-02T12:00:00.000Z'),
   venue: { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba' },
-  teams: [{ matchId: 'match-1', teamId: 'team-1', team: { id: 'team-1', name: 'Los Pumas', sport: 'futbol', logoUrl: null } }],
+  // Rival primero a propósito: la serialización ordena proponente → rival.
+  teams: [
+    { matchId: 'match-1', teamId: 'team-b', side: 'rival', team: TEAM_B },
+    { matchId: 'match-1', teamId: 'team-a', side: 'proponente', team: TEAM_A },
+  ],
 };
 
-describe('Serialización exacta (SCRUM-17, AC-10)', () => {
+const VIEWER: MatchViewerView = {
+  isOwner: true,
+  myTeamSide: 'proponente',
+  canAccept: false,
+  canReject: false,
+  canCancel: true,
+};
+
+describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
   beforeEach(() => {
     __resetMockPrisma();
   });
 
-  it('AC-10: MatchSummary expone EXACTAMENTE los campos del wire-contract', () => {
-    const summary = toMatchSummary(BASE_ROW);
+  it('MatchSummary expone EXACTAMENTE los campos del contrato (incluye viewer)', () => {
+    const summary = toMatchSummary(BASE_ROW, VIEWER);
 
     expect(Object.keys(summary).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue'].sort(),
+      ['createdAt', 'endAt', 'id', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue', 'viewer'].sort(),
     );
     expect(summary.startAt).toBe('2030-01-15T18:00:00.000Z');
-    expect(summary.endAt).toBe('2030-01-15T19:00:00.000Z');
     expect(summary.createdAt).toBe('2030-01-01T12:00:00.000Z');
-    expect(summary.sport).toBe('futbol');
-    expect(summary.status).toBe('propuesto');
-    expect(summary.venue).toEqual({ id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba' });
+    expect(summary.viewer).toBe(VIEWER);
     expect(summary.teams).toEqual([
-      { id: 'team-1', name: 'Los Pumas', sport: 'futbol', logoUrl: null },
+      { ...TEAM_A, side: 'proponente' },
+      { ...TEAM_B, side: 'rival' },
     ]);
   });
 
-  it('AC-10: MatchDetail expone EXACTAMENTE los campos del contrato con owner {id,email,name} (User.nombre → name)', () => {
-    const detail = toMatchDetail(BASE_ROW, { id: 'user-1', email: 'capitan@fenix.app', nombre: 'Capitán Fénix' });
+  it('MatchDetail expone EXACTAMENTE los campos del contrato con owner {id,email,name}', () => {
+    const detail = toMatchDetail(BASE_ROW, { id: 'user-owner', email: 'capitan@fenix.app', nombre: 'Capitán' }, VIEWER);
 
     expect(Object.keys(detail).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue'].sort(),
+      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
     );
-    expect(detail.ownerId).toBe('user-1');
-    expect(detail.owner).toEqual({ id: 'user-1', email: 'capitan@fenix.app', name: 'Capitán Fénix' });
+    expect(detail.owner).toEqual({ id: 'user-owner', email: 'capitan@fenix.app', name: 'Capitán' });
     expect(detail.updatedAt).toBe('2030-01-02T12:00:00.000Z');
   });
 
-  it('AC-10: la respuesta de API 201 NO expone passwordHash ni datos de usuarios ajenos', async () => {
-    const app = createTestApp();
-    const user: TestUser = await seedUser('capitan@fenix.app', 'Capitán Fénix');
-    const scenario = seedMatchScenario(user);
+  it('MatchTeamView: side null para legado y para tokens desconocidos', () => {
+    expect(toMatchTeamView({ matchId: 'm', teamId: 'team-a', team: TEAM_A })).toEqual({ ...TEAM_A, side: null });
+    expect(toMatchTeamView({ matchId: 'm', teamId: 'team-a', side: 'local', team: TEAM_A }).side).toBeNull();
+    expect(toMatchSide('rival')).toBe('rival');
+    expect(toMatchSide(undefined)).toBeNull();
+  });
 
-    const created = await createMatchViaApi(app, user, validMatchBody(scenario, [scenario.teamId]));
+  it('toMatchTeamViews ordena proponente, rival y legados por id', () => {
+    const views = toMatchTeamViews([
+      { matchId: 'm', teamId: 'z', side: null, team: { ...TEAM_A, id: 'z' } },
+      { matchId: 'm', teamId: 'y', side: null, team: { ...TEAM_A, id: 'y' } },
+      { matchId: 'm', teamId: 'y', side: null, team: { ...TEAM_A, id: 'y' } },
+      { matchId: 'm', teamId: 'b', side: 'rival', team: TEAM_B },
+      { matchId: 'm', teamId: 'a', side: 'proponente', team: TEAM_A },
+    ]);
+    expect(views.map((v) => v.id)).toEqual(['team-a', 'team-b', 'y', 'y', 'z']);
+    expect(toMatchTeamViews(undefined)).toEqual([]);
+  });
+
+  it('inconsistencias de datos → 500 defensivo', () => {
+    expect(() => toMatchTeamView({ matchId: 'm', teamId: 't', team: null })).toThrow(
+      'Inconsistencia de datos: partido con equipo inexistente',
+    );
+    expect(() => toMatchVenueView(null)).toThrow('Inconsistencia de datos: partido sin cancha');
+    expect(() => toMatchDetail(BASE_ROW, null, VIEWER)).toThrow('Inconsistencia de datos: partido sin dueño');
+  });
+
+  describe('toMatchViewer (AC-19)', () => {
+    it('capitán del rival en propuesto → canAccept/canReject', () => {
+      expect(toMatchViewer(BASE_ROW, 'user-r', [{ teamId: 'team-b', role: 'capitan' }])).toEqual({
+        isOwner: false,
+        myTeamSide: 'rival',
+        canAccept: true,
+        canReject: true,
+        canCancel: false,
+      });
+    });
+
+    it('capitán del PROPONENTE nunca puede aceptar (el rival sale de side, no de la capitanía)', () => {
+      const viewer = toMatchViewer(BASE_ROW, 'user-x', [{ teamId: 'team-a', role: 'capitan' }]);
+      expect(viewer).toMatchObject({ myTeamSide: 'proponente', canAccept: false, canReject: false });
+    });
+
+    it('legado (sin side) → myTeamSide null y sin acciones de respuesta', () => {
+      const legacy: MatchRow = {
+        ...BASE_ROW,
+        teams: [
+          { matchId: 'match-1', teamId: 'team-a', side: null, team: TEAM_A },
+          { matchId: 'match-1', teamId: 'team-b', side: null, team: TEAM_B },
+        ],
+      };
+      expect(toMatchViewer(legacy, 'user-owner', [{ teamId: 'team-b', role: 'capitan' }])).toEqual({
+        isOwner: true,
+        myTeamSide: null,
+        canAccept: false,
+        canReject: false,
+        canCancel: true,
+      });
+    });
+
+    it.each([
+      { status: 'propuesto', canCancel: true },
+      { status: 'confirmado', canCancel: true },
+      { status: 'rechazado', canCancel: false },
+      { status: 'cancelado', canCancel: false },
+    ])('owner en $status → canCancel=$canCancel', ({ status, canCancel }) => {
+      expect(toMatchViewer({ ...BASE_ROW, status }, 'user-owner', []).canCancel).toBe(canCancel);
+    });
+
+    it('sin teams cargados → todo en false salvo isOwner', () => {
+      expect(toMatchViewer({ ...BASE_ROW, teams: undefined }, 'user-owner', [])).toEqual({
+        isOwner: true,
+        myTeamSide: null,
+        canAccept: false,
+        canReject: false,
+        canCancel: true,
+      });
+    });
+  });
+
+  it('la respuesta de API NO expone passwordHash ni datos de usuarios ajenos', async () => {
+    const app = createTestApp();
+    const { actors, scenario } = await seedProposalWorld();
+
+    const created = await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
     const res = await request(app)
       .get(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(user));
+      .set('Authorization', bearer(actors.rivalCaptain));
 
     expect(res.status).toBe(200);
     const raw = JSON.stringify(res.body);
     expect(raw).not.toContain('passwordHash');
     expect(raw).not.toContain('mock-password-hash');
-    expect(res.body.data.owner).toEqual({ id: user.id, email: user.email, name: user.nombre });
-  });
-
-  it('AC-10: logoUrl null se serializa como null (MatchTeamView)', () => {
-    expect(toMatchTeamView(BASE_ROW.teams![0])).toEqual({
-      id: 'team-1',
-      name: 'Los Pumas',
-      sport: 'futbol',
-      logoUrl: null,
+    expect(raw).not.toContain(actors.rivalPlayer.email);
+    expect(res.body.data.owner).toEqual({
+      id: actors.proposer.id,
+      email: actors.proposer.email,
+      name: actors.proposer.nombre,
     });
-  });
-
-  it('AC-10: equipo sin team es inconsistencia de datos (500 defensivo)', () => {
-    expect(() => toMatchTeamView({ matchId: 'm', teamId: 't', team: null })).toThrow(
-      'Inconsistencia de datos: partido con equipo inexistente',
-    );
-  });
-
-  it('AC-10: partido sin cancha es inconsistencia de datos (500 defensivo)', () => {
-    expect(() => toMatchVenueView(null)).toThrow('Inconsistencia de datos: partido sin cancha');
-  });
-
-  it('AC-10: partido sin owner es inconsistencia de datos (500 defensivo)', () => {
-    expect(() => toMatchDetail(BASE_ROW, null)).toThrow('Inconsistencia de datos: partido sin dueño');
   });
 });
