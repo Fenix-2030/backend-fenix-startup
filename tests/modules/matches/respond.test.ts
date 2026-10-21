@@ -83,8 +83,17 @@ describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (
 
       expect(res.status).toBe(200);
       expect(spy).toHaveBeenCalledTimes(1);
+      // SCRUM-42: capitanía del rival, no-owner y ningún equipo archivado DENTRO del where.
       expect(spy).toHaveBeenCalledWith({
-        where: { id: match.id, status: 'propuesto' },
+        where: {
+          id: match.id,
+          status: 'propuesto',
+          ownerId: { not: actors.rivalCaptain.id },
+          teams: {
+            some: { side: 'rival', team: { members: { some: { userId: actors.rivalCaptain.id, role: 'capitan' } } } },
+            none: { team: { archived: true } },
+          },
+        },
         data: { status: TARGET[action] },
       });
       expect(updateSpy).not.toHaveBeenCalled();

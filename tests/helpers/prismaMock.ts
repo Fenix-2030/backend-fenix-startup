@@ -140,7 +140,7 @@ interface MockClient {
       data: { role?: string };
     }): Promise<StoredTeamMember>;
     updateMany(args: {
-      where: { teamId: string; role?: string };
+      where: { teamId: string; userId?: string; role?: string };
       data: { role?: string };
     }): Promise<{ count: number }>;
     delete(args: {
@@ -294,21 +294,29 @@ function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[]
   return [...venuesById.values()].filter((venue) => matchVenueFilters(venue, where));
 }
 
-/** Evalúa un filtro escalar de Prisma: igualdad o `{ in: [...] }`. */
+/** Evalúa un filtro escalar de Prisma: igualdad, `{ in: [...] }` o `{ not: x }`. */
 function matchScalar(value: unknown, cond: unknown): boolean {
   if (typeof cond === 'object' && cond !== null) {
     const keys = Object.keys(cond);
     if (keys.length === 1 && keys[0] === 'in' && Array.isArray((cond as { in: unknown[] }).in)) {
       return (cond as { in: unknown[] }).in.includes(value);
     }
+    if (keys.length === 1 && keys[0] === 'not') {
+      return value !== (cond as { not: unknown }).not;
+    }
     throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
   }
   return value === cond;
 }
 
-/** `team: { members: { some: { userId, role? } } }` (subset usado por matches). */
+/** `team: { archived?, members: { some: { userId, role? } } }` (subset usado por matches). */
 function matchTeamFilter(teamId: string, filter: Record<string, unknown>): boolean {
   for (const [key, cond] of Object.entries(filter)) {
+    if (key === 'archived') {
+      const team = teamsById.get(teamId);
+      if (!team || team.archived !== cond) return false;
+      continue;
+    }
     if (key !== 'members') {
       throw new Error(`prismaMock: filtro de team no soportado: ${key}`);
     }
@@ -366,11 +374,14 @@ function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): bo
       continue;
     }
     if (key === 'teams') {
-      const some = (cond as { some?: Record<string, unknown> }).some;
-      if (!some) {
-        throw new Error('prismaMock: teams solo soporta { some }');
+      const relation = cond as { some?: Record<string, unknown>; none?: Record<string, unknown> };
+      const unsupported = Object.keys(relation).filter((k) => k !== 'some' && k !== 'none');
+      if (unsupported.length > 0 || (!relation.some && !relation.none)) {
+        throw new Error('prismaMock: teams solo soporta { some, none }');
       }
-      if (!findMatchTeams(match.id).some((link) => matchMatchTeamFilter(link, some))) return false;
+      const links = findMatchTeams(match.id);
+      if (relation.some && !links.some((link) => matchMatchTeamFilter(link, relation.some!))) return false;
+      if (relation.none && links.some((link) => matchMatchTeamFilter(link, relation.none!))) return false;
       continue;
     }
     throw new Error(`prismaMock: filtro de match no soportado: ${key}`);
@@ -564,14 +575,15 @@ const prisma: MockClient = {
       return { ...member };
     },
     async updateMany(args: {
-      where: { teamId: string; role?: string };
+      where: { teamId: string; userId?: string; role?: string };
       data: { role?: string };
     }): Promise<{ count: number }> {
       let count = 0;
       for (const member of teamMembersById.values()) {
         const teamMatches = member.teamId === args.where.teamId;
+        const userMatches = args.where.userId === undefined || member.userId === args.where.userId;
         const roleMatches = args.where.role === undefined || member.role === args.where.role;
-        if (teamMatches && roleMatches) {
+        if (teamMatches && userMatches && roleMatches) {
           if (args.data.role !== undefined) {
             member.role = args.data.role;
           }
