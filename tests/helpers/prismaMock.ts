@@ -1,8 +1,9 @@
 /**
  * Mock del singleton de PrismaClient (src/config/prisma) para tests sin
  * Postgres real. Emula el comportamiento relevante del cliente: unicidad
- * (P2002) para email de usuario y para (teamId,userId), findUnique/findMany/
- * update/updateMany/delete/count en memoria y $transaction interactivo.
+ * (P2002) para email de usuario, (teamId,userId) y (matchId,teamId),
+ * findUnique/findMany/update/updateMany/delete/count en memoria y
+ * $transaction interactivo.
  *
  * La integración real contra Postgres localhost (`TEST_DATABASE_URL`,
  * schema fenix_test) queda documentada como pendiente en el PR.
@@ -48,15 +49,35 @@ export interface StoredVenue {
   updatedAt: Date;
 }
 
+export interface StoredMatch {
+  id: string;
+  sport: string;
+  venueId: string;
+  startAt: Date;
+  endAt: Date;
+  status: string;
+  ownerId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoredMatchTeam {
+  matchId: string;
+  teamId: string;
+}
+
 const usersByEmail = new Map<string, StoredUser>();
 const usersById = new Map<string, StoredUser>();
 const teamsById = new Map<string, StoredTeam>();
 const teamMembersById = new Map<string, StoredTeamMember>();
 const venuesById = new Map<string, StoredVenue>();
+const matchesById = new Map<string, StoredMatch>();
+const matchTeamsById = new Map<string, StoredMatchTeam>();
 let idCounter = 0;
 let teamCounter = 0;
 let memberCounter = 0;
 let venueCounter = 0;
+let matchCounter = 0;
 let createError: Error | null = null;
 
 const FIXED_CREATED_AT = new Date('2026-10-20T12:00:00.000Z');
@@ -144,8 +165,41 @@ interface MockClient {
     update(args: { where: { id: string }; data: Partial<StoredVenue> }): Promise<StoredVenue>;
     count(args: { where?: Record<string, unknown> }): Promise<number>;
   };
+  match: {
+    create(args: {
+      data: {
+        sport: string;
+        venueId: string;
+        startAt: Date;
+        endAt: Date;
+        ownerId: string;
+        status?: string;
+      };
+    }): Promise<StoredMatch>;
+    findUnique(args: {
+      where: { id: string };
+      include?: MatchIncludeArgs;
+    }): Promise<(StoredMatch & MatchIncludes) | null>;
+    findMany(args: { include?: MatchIncludeArgs }): Promise<(StoredMatch & MatchIncludes)[]>;
+    update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch>;
+  };
+  matchTeam: {
+    create(args: { data: { matchId: string; teamId: string } }): Promise<StoredMatchTeam>;
+    deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
+  };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T>;
+}
+
+/** Shape de `include` de match que usan los servicios (venue y teams incluidos). */
+interface MatchIncludeArgs {
+  venue?: boolean | object;
+  teams?: boolean | { include?: { team?: boolean | object } };
+}
+
+interface MatchIncludes {
+  venue?: StoredVenue | null;
+  teams?: (StoredMatchTeam & { team?: StoredTeam | null })[];
 }
 
 function findMember(teamId: string, userId: string): StoredTeamMember | null {
@@ -224,6 +278,29 @@ function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[]
     return [...venuesById.values()];
   }
   return [...venuesById.values()].filter((venue) => matchVenueFilters(venue, where));
+}
+
+function findMatchTeams(matchId: string): StoredMatchTeam[] {
+  return [...matchTeamsById.values()].filter((mt) => mt.matchId === matchId);
+}
+
+/** Adjunta venue/teams según el include (copias, sin aliasear el store). */
+function attachMatchIncludes(
+  match: StoredMatch,
+  include: MatchIncludeArgs | undefined,
+): StoredMatch & MatchIncludes {
+  const out: StoredMatch & MatchIncludes = { ...match };
+  if (include?.venue) {
+    const venue = venuesById.get(match.venueId);
+    out.venue = venue ? { ...venue, sports: [...venue.sports], photos: [...venue.photos] } : null;
+  }
+  if (include?.teams) {
+    out.teams = findMatchTeams(match.id).map((mt) => {
+      const team = teamsById.get(mt.teamId);
+      return { ...mt, team: team ? { ...team } : null };
+    });
+  }
+  return out;
 }
 
 const prisma: MockClient = {
@@ -473,6 +550,81 @@ const prisma: MockClient = {
     },
   },
 
+  match: {
+    async create(args: {
+      data: {
+        sport: string;
+        venueId: string;
+        startAt: Date;
+        endAt: Date;
+        ownerId: string;
+        status?: string;
+      };
+    }): Promise<StoredMatch> {
+      matchCounter += 1;
+      const createdAt = new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
+      const match: StoredMatch = {
+        id: `mock-match-${matchCounter}`,
+        sport: args.data.sport,
+        venueId: args.data.venueId,
+        startAt: args.data.startAt,
+        endAt: args.data.endAt,
+        status: args.data.status ?? 'propuesto',
+        ownerId: args.data.ownerId,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      matchesById.set(match.id, match);
+      return { ...match };
+    },
+    async findUnique(args: {
+      where: { id: string };
+      include?: MatchIncludeArgs;
+    }): Promise<(StoredMatch & MatchIncludes) | null> {
+      const match = matchesById.get(args.where.id);
+      if (!match) {
+        return null;
+      }
+      return attachMatchIncludes(match, args.include);
+    },
+    async findMany(args: { include?: MatchIncludeArgs }): Promise<(StoredMatch & MatchIncludes)[]> {
+      return [...matchesById.values()].map((match) => attachMatchIncludes(match, args.include));
+    },
+    async update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch> {
+      const match = matchesById.get(args.where.id);
+      if (!match) {
+        throw recordNotFoundError();
+      }
+      Object.assign(match, args.data);
+      match.updatedAt = FIXED_UPDATED_AT;
+      return { ...match };
+    },
+  },
+
+  matchTeam: {
+    async create(args: { data: { matchId: string; teamId: string } }): Promise<StoredMatchTeam> {
+      const { matchId, teamId } = args.data;
+      const key = `${matchId}\u0000${teamId}`;
+      if (matchTeamsById.has(key)) {
+        // PK compuesta @@id([matchId, teamId]) de match_teams.
+        throw uniqueConstraintError('matchId_teamId');
+      }
+      const link: StoredMatchTeam = { matchId, teamId };
+      matchTeamsById.set(key, link);
+      return { ...link };
+    },
+    async deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }> {
+      let count = 0;
+      for (const [key, link] of matchTeamsById.entries()) {
+        if (link.matchId === args.where.matchId) {
+          matchTeamsById.delete(key);
+          count += 1;
+        }
+      }
+      return { count };
+    },
+  },
+
   async $disconnect(): Promise<void> {},
 
   async $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T> {
@@ -488,10 +640,13 @@ export function __resetMockPrisma(): void {
   teamsById.clear();
   teamMembersById.clear();
   venuesById.clear();
+  matchesById.clear();
+  matchTeamsById.clear();
   idCounter = 0;
   teamCounter = 0;
   memberCounter = 0;
   venueCounter = 0;
+  matchCounter = 0;
   createError = null;
 }
 
@@ -522,6 +677,19 @@ export function __storedVenues(): StoredVenue[] {
 export function __storedVenueById(id: string): StoredVenue | undefined {
   const venue = venuesById.get(id);
   return venue ? { ...venue } : undefined;
+}
+
+export function __storedMatches(): StoredMatch[] {
+  return [...matchesById.values()];
+}
+
+export function __storedMatchById(id: string): StoredMatch | undefined {
+  const match = matchesById.get(id);
+  return match ? { ...match } : undefined;
+}
+
+export function __storedMatchTeams(): StoredMatchTeam[] {
+  return [...matchTeamsById.values()];
 }
 
 /** Siembra un usuario registrado directamente en el store (sin bcrypt). */
@@ -602,4 +770,40 @@ export function __seedVenue(overrides: {
   };
   venuesById.set(venue.id, venue);
   return venue;
+}
+
+/** Siembra un partido directamente en el store (bypassa la validación de app). */
+export function __seedMatch(overrides: {
+  id?: string;
+  sport?: string;
+  venueId: string;
+  startAt?: Date;
+  endAt?: Date;
+  status?: string;
+  ownerId: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}): StoredMatch {
+  matchCounter += 1;
+  const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
+  const match: StoredMatch = {
+    id: overrides.id ?? `mock-match-${matchCounter}`,
+    sport: overrides.sport ?? 'futbol',
+    venueId: overrides.venueId,
+    startAt: overrides.startAt ?? new Date('2026-11-01T18:00:00.000Z'),
+    endAt: overrides.endAt ?? new Date('2026-11-01T19:00:00.000Z'),
+    status: overrides.status ?? 'propuesto',
+    ownerId: overrides.ownerId,
+    createdAt,
+    updatedAt: overrides.updatedAt ?? createdAt,
+  };
+  matchesById.set(match.id, match);
+  return match;
+}
+
+/** Siembra un enlace match_teams directamente en el store (sin chequeo de PK). */
+export function __seedMatchTeam(input: { matchId: string; teamId: string }): StoredMatchTeam {
+  const link: StoredMatchTeam = { matchId: input.matchId, teamId: input.teamId };
+  matchTeamsById.set(`${link.matchId}\u0000${link.teamId}`, link);
+  return link;
 }

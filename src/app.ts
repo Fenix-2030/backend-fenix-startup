@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import { authRouter } from './modules/auth/routes';
+import { matchesRouter } from './modules/matches/routes';
 import { teamsRouter } from './modules/teams/routes';
 import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
@@ -93,6 +94,9 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   // Wire-contract SCRUM-16: canchas, montado bajo /api como auth y teams.
   app.use('/api/venues', venuesRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // Wire-contract SCRUM-17: partidos (match-path), montado bajo /api.
+  app.use('/api/matches', matchesRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Handler 404 genérico: responde JSON consistente en rutas inexistentes.
   app.use((_req, res) => {
