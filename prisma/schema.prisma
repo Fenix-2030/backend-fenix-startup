@@ -15,19 +15,21 @@ model User {
   createdAt    DateTime     @default(now())
   teams        TeamMember[]
   venues       Venue[]
+  matches      Match[]
 
   @@map("users")
 }
 
 model Team {
-  id        String       @id @default(cuid())
-  name      String
-  sport     String // "futbol" | "basquetbol" | "otro" (validado en app)
-  logoUrl   String?
-  archived  Boolean      @default(false)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  members   TeamMember[]
+  id         String       @id @default(cuid())
+  name       String
+  sport      String // "futbol" | "basquetbol" | "otro" (validado en app)
+  logoUrl    String?
+  archived   Boolean      @default(false)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  members    TeamMember[]
+  matchTeams MatchTeam[]
 }
 
 model TeamMember {
@@ -60,8 +62,48 @@ model Venue {
   owner     User     @relation(fields: [ownerId], references: [id])
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  matches   Match[]
 
   @@index([ownerId])
   @@index([city])
   @@map("venues")
+}
+
+// SCRUM-17: partidos amistosos (match-path). status es String token wire
+// ("propuesto" | "confirmado" | "cancelado", default propuesto) sin enum de
+// Prisma (patrón SCRUM-15/16). `endAt > startAt` se valida en app (Prisma no
+// soporta CHECK). Cancelación = soft (status "cancelado", la fila se conserva).
+// FKs venue/owner: onDelete RESTRICT (default) — Venue y User usan soft-delete.
+model Match {
+  id        String      @id @default(cuid())
+  sport     String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  venueId   String
+  venue     Venue       @relation(fields: [venueId], references: [id])
+  startAt   DateTime
+  endAt     DateTime
+  status    String      @default("propuesto") // "propuesto" | "confirmado" | "cancelado"
+  ownerId   String
+  owner     User        @relation(fields: [ownerId], references: [id])
+  teams     MatchTeam[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([venueId])
+  @@index([ownerId])
+  @@index([startAt])
+  @@map("matches")
+}
+
+// Join matches↔teams con PK compuesta: el mismo equipo no puede estar 2 veces
+// en el mismo partido (P2002). Cascade: si el partido o el equipo desaparece,
+// la relación se limpia sola (sin orphans).
+model MatchTeam {
+  matchId String
+  teamId  String
+  match   Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team    Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([matchId, teamId])
+  @@index([teamId])
+  @@map("match_teams")
 }
