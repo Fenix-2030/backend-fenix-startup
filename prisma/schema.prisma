@@ -14,6 +14,7 @@ model User {
   nombre       String
   createdAt    DateTime     @default(now())
   teams        TeamMember[]
+  venues       Venue[]
 
   @@map("users")
 }
@@ -40,4 +41,27 @@ model TeamMember {
 
   @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
   @@index([userId])
+}
+
+// SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los
+// tokens wire ('futbol'|'basquetbol'|'otro') se validan en la capa de servicio
+// (sin enum de Prisma para evitar migraciones de enum). Soft-delete = archived.
+model Venue {
+  id        String   @id @default(cuid())
+  name      String
+  sports    String[] // tokens wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  address   String
+  city      String
+  lat       Float?
+  lng       Float?
+  photos    String[] @default([])
+  archived  Boolean  @default(false)
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId])
+  @@index([city])
+  @@map("venues")
 }

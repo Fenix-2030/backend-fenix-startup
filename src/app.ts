@@ -3,6 +3,7 @@ import cors from 'cors';
 import express from 'express';
 import { authRouter } from './modules/auth/routes';
 import { teamsRouter } from './modules/teams/routes';
+import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
 
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
@@ -89,6 +90,9 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // Wire-contract SCRUM-16: canchas, montado bajo /api como auth y teams.
+  app.use('/api/venues', venuesRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Handler 404 genérico: responde JSON consistente en rutas inexistentes.
   app.use((_req, res) => {
