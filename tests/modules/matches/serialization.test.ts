@@ -68,13 +68,17 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     ]);
   });
 
-  it('MatchDetail expone EXACTAMENTE los campos del contrato con owner {id,email,name}', () => {
-    const detail = toMatchDetail(BASE_ROW, { id: 'user-owner', email: 'capitan@fenix.app', nombre: 'Capitán' }, VIEWER);
+  it('MatchDetail expone EXACTAMENTE los campos del contrato con owner {id,name} (SCRUM-42: sin email)', () => {
+    // Aunque la fila traiga email (p. ej. un select más amplio), NO se serializa.
+    const row = { id: 'user-owner', email: 'capitan@fenix.app', nombre: 'Capitán' };
+    const detail = toMatchDetail(BASE_ROW, row, VIEWER);
 
     expect(Object.keys(detail).sort()).toEqual(
       ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
     );
-    expect(detail.owner).toEqual({ id: 'user-owner', email: 'capitan@fenix.app', name: 'Capitán' });
+    expect(detail.owner).toEqual({ id: 'user-owner', name: 'Capitán' });
+    expect(Object.keys(detail.owner).sort()).toEqual(['id', 'name']);
+    expect(JSON.stringify(detail)).not.toContain('capitan@fenix.app');
     expect(detail.updatedAt).toBe('2030-01-02T12:00:00.000Z');
   });
 
@@ -158,7 +162,7 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     });
   });
 
-  it('la respuesta de API NO expone passwordHash ni datos de usuarios ajenos', async () => {
+  it('la respuesta de API NO expone passwordHash ni ningún email (SCRUM-42)', async () => {
     const app = createTestApp();
     const { actors, scenario } = await seedProposalWorld();
 
@@ -172,10 +176,11 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     expect(raw).not.toContain('passwordHash');
     expect(raw).not.toContain('mock-password-hash');
     expect(raw).not.toContain(actors.rivalPlayer.email);
-    expect(res.body.data.owner).toEqual({
-      id: actors.proposer.id,
-      email: actors.proposer.email,
-      name: actors.proposer.nombre,
-    });
+    expect(raw).not.toContain(actors.proposer.email);
+    expect(raw).not.toContain('"email"');
+    expect(res.body.data.owner).toEqual({ id: actors.proposer.id, name: actors.proposer.nombre });
+
+    const list = await request(app).get('/api/matches').set('Authorization', bearer(actors.rivalCaptain));
+    expect(JSON.stringify(list.body)).not.toContain('"email"');
   });
 });

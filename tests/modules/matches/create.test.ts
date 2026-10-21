@@ -49,11 +49,8 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     expect(match.startAt).toBe(FUTURE_START);
     expect(match.endAt).toBe(FUTURE_END);
     expect(match.ownerId).toBe(actors.proposer.id);
-    expect(match.owner).toEqual({
-      id: actors.proposer.id,
-      email: actors.proposer.email,
-      name: actors.proposer.nombre,
-    });
+    // SCRUM-42: el owner se expone sin email.
+    expect(match.owner).toEqual({ id: actors.proposer.id, name: actors.proposer.nombre });
     expect(match.venue).toEqual({
       id: scenario.venueId,
       name: 'Cancha Central',

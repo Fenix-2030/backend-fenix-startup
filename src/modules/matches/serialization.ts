@@ -9,7 +9,9 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide, type MatchStatus } f
  *   MatchViewer:    { isOwner, myTeamSide, canAccept, canReject, canCancel }
  *   MatchSummary:   { id, sport, status, startAt, endAt, venue, teams, ownerId, createdAt, viewer }
  *   MatchDetail:    { id, sport, status, startAt, endAt, createdAt, updatedAt,
- *                     venue, teams, ownerId, owner: { id, email, name }, viewer }
+ *                     venue, teams, ownerId, owner: { id, name }, viewer }
+ * SCRUM-42: el detalle ya NO expone `owner.email` (ningún shape de
+ * /api/matches expone emails). `canAccept/canReject` son false para el owner.
  * `teams` se ordena determinísticamente: proponente, rival, legado (por id).
  * Fechas en ISO 8601 UTC. `User.nombre` se serializa como `name`. NUNCA se
  * expone `passwordHash` ni datos de usuarios ajenos.
@@ -53,7 +55,6 @@ export interface MatchSummaryView {
 
 export interface MatchOwnerView {
   id: string;
-  email: string;
   name: string;
 }
 
@@ -95,7 +96,6 @@ export interface MatchVenueRow {
 
 export interface MatchOwnerRow {
   id: string;
-  email: string;
   nombre: string;
 }
 
@@ -173,12 +173,13 @@ export function toMatchViewer(
     myTeamSide = 'proponente';
   }
 
-  const pending = match.status === 'propuesto';
+  // SCRUM-42: sin autoaceptación — el owner nunca responde su propia propuesta.
+  const canRespond = match.status === 'propuesto' && rivalCaptain && !isOwner;
   return {
     isOwner,
     myTeamSide,
-    canAccept: pending && rivalCaptain,
-    canReject: pending && rivalCaptain,
+    canAccept: canRespond,
+    canReject: canRespond,
     canCancel: isOwner && CANCELLABLE_STATUSES.includes(match.status as MatchStatus),
   };
 }
@@ -248,7 +249,7 @@ export function toMatchDetail(
     venue: toMatchVenueView(match.venue),
     teams: toMatchTeamViews(match.teams),
     ownerId: match.ownerId,
-    owner: { id: owner.id, email: owner.email, name: owner.nombre },
+    owner: { id: owner.id, name: owner.nombre },
     viewer,
   };
 }
