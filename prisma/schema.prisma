@@ -16,6 +16,7 @@ model User {
   teams        TeamMember[]
   venues       Venue[]
   matches      Match[]
+  comunas      UserComuna[]
 
   @@map("users")
 }
@@ -30,6 +31,7 @@ model Team {
   updatedAt  DateTime     @updatedAt
   members    TeamMember[]
   matchTeams MatchTeam[]
+  comunas    TeamComuna[]
 }
 
 model TeamMember {
@@ -117,4 +119,45 @@ model MatchTeam {
   @@index([teamId])
   @@index([teamId, side])
   @@map("match_teams")
+}
+
+// SCRUM-45 (SCRUM-41 · A): catálogo FIJO de las 52 comunas de la Región
+// Metropolitana. `id` es un slug ascii estable en minúsculas ("nunoa",
+// "san-miguel"); `nombre` lleva tildes ("Ñuñoa"). El catálogo se carga en la
+// propia migración (20261023090000_add_comunas) con INSERT … ON CONFLICT DO
+// NOTHING, así `migrate deploy` lo deja listo también en producción.
+model Comuna {
+  id     String       @id
+  nombre String
+  region String       @default("RM")
+  users  UserComuna[]
+  teams  TeamComuna[]
+
+  @@map("comunas")
+}
+
+// Comunas elegidas por el usuario (0..5, validado en app). Cascade desde el
+// usuario; RESTRICT desde la comuna (el catálogo no se borra con referencias).
+model UserComuna {
+  userId   String
+  comunaId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comuna   Comuna @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+
+  @@id([userId, comunaId])
+  @@index([comunaId])
+  @@map("user_comunas")
+}
+
+// Comunas del equipo: son las que cuentan para el match (decisión del founder,
+// SCRUM-41). Mismas FKs que user_comunas.
+model TeamComuna {
+  teamId   String
+  comunaId String
+  team     Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  comuna   Comuna @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+
+  @@id([teamId, comunaId])
+  @@index([comunaId])
+  @@map("team_comunas")
 }
