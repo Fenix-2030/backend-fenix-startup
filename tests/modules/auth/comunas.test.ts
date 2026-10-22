@@ -86,7 +86,10 @@ describe('Auth con comunas (SCRUM-45)', () => {
     const app = createTestApp();
     const reg = await register(app);
     const cookie = reg.headers['set-cookie'] as unknown as string[];
-    const res = await request(app).post('/api/auth/refresh').set('Cookie', cookie);
+    const res = await request(app)
+      .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173') // SCRUM-25: /refresh exige Origin
+      .set('Cookie', cookie);
     expect(res.status).toBe(200);
     expect(res.body.data.user).toBeUndefined();
   });
