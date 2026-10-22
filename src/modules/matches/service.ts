@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
-import { lockMembershipShared, lockTeamsShared } from '../../utils/dbLocks';
+import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
   findTeamBySide,
@@ -110,6 +110,7 @@ export class MatchesService {
     }
 
     const match = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       // SCRUM-43: equipos bloqueados (FOR SHARE) y `archived` re-chequeado:
       // un archivado concurrente se serializa antes (→ 404) o después (y
       // entonces cancela esta propuesta, que ya ve commiteada).
@@ -219,6 +220,7 @@ export class MatchesService {
       throw new ApiError(403, NOT_RIVAL_CAPTAIN_MESSAGE);
     }
     const detail = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       // SCRUM-43: FOR SHARE sobre ambos equipos ANTES de escribir. Un archivado
       // en curso (FOR UPDATE) termina primero y esta transición ve el partido
       // ya cancelado; uno posterior espera a este COMMIT y ve el confirmado.

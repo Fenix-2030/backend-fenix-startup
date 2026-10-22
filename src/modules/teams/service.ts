@@ -1,6 +1,6 @@
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
-import { lockPendingMatchesOfTeam, lockTeamForUpdate } from '../../utils/dbLocks';
+import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
   toMemberView,
@@ -27,7 +27,7 @@ export const CAPTAIN_ONLY_BY_TRANSFER_MESSAGE =
 export const CANNOT_REMOVE_CAPTAIN_MESSAGE =
   'No se puede quitar al capitán del equipo; recargá e intentá de nuevo';
 export const TEAM_HAS_UPCOMING_MATCHES_MESSAGE =
-  'El equipo tiene partidos confirmados próximos. Cancélalos antes de archivarlo.';
+  'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
 /** Nombre del índice único parcial (migración 20261022090000_unique_team_captain). */
 const CAPTAIN_INDEX_NAME = 'team_members_one_captain_per_team';
 
@@ -50,6 +50,7 @@ export class TeamsService {
   /** Crea el equipo y al creador como capitán en UNA transacción. */
   async create(input: CreateTeamInput, userId: string): Promise<TeamDetailView> {
     const team = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       const created = await tx.team.create({
         data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl },
       });
@@ -126,6 +127,7 @@ export class TeamsService {
   async archive(userId: string, teamId: string): Promise<void> {
     await this.requireCaptain(userId, teamId);
     await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       const team = await lockTeamForUpdate(tx, teamId);
       if (!team || team.archived) {
         throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
@@ -208,6 +210,7 @@ export class TeamsService {
     }
     try {
       await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
         const demoted = await tx.teamMember.updateMany({
           where: { teamId, userId, role: 'capitan' },
           data: { role: 'jugador' },
@@ -250,6 +253,7 @@ export class TeamsService {
       throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
     }
     await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       await this.lockCaptainMembership(tx, teamId, userId);
       const removed = await tx.teamMember.deleteMany({
         where: { teamId, userId: targetUserId, role: 'jugador' },

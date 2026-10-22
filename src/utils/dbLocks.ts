@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
 
 /**
  * Locks de fila explícitos compartidos por equipos y partidos (SCRUM-43).
@@ -22,6 +23,18 @@ import { Prisma } from '@prisma/client';
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.
  */
 type Tx = Prisma.TransactionClient;
+
+/** SQL constante (sin input): SET no admite parámetros. */
+export const SET_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${TX_LOCK_TIMEOUT_MS}ms'`;
+
+/**
+ * Primera sentencia de TODA interactive transaction: acota la espera de cada
+ * lock de fila (ver src/config/transactions.ts). `SET LOCAL` vale solo hasta
+ * el COMMIT/ROLLBACK, así que no contamina la conexión del pool.
+ */
+export async function setLockTimeout(tx: Tx): Promise<void> {
+  await tx.$executeRawUnsafe(SET_LOCK_TIMEOUT_SQL);
+}
 
 export interface LockedTeamRow {
   id: string;

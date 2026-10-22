@@ -1,3 +1,5 @@
+import { SET_LOCK_TIMEOUT_SQL } from '../../src/utils/dbLocks';
+
 /**
  * Mock del singleton de PrismaClient (src/config/prisma) para tests sin
  * Postgres real. Emula el comportamiento relevante del cliente: unicidad
@@ -90,6 +92,7 @@ let venueCounter = 0;
 let matchCounter = 0;
 let createError: Error | null = null;
 const rawLockLog: string[] = [];
+let lockTimeoutSets = 0;
 const transactionOptions: (object | undefined)[] = [];
 
 const FIXED_CREATED_AT = new Date('2026-10-20T12:00:00.000Z');
@@ -226,6 +229,7 @@ interface MockClient {
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
   $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
+  $executeRawUnsafe(sql: string): Promise<number>;
 }
 
 /** Shape mínimo de `Prisma.sql` (`text` con placeholders $n + valores). */
@@ -841,6 +845,15 @@ const prisma: MockClient = {
   async $queryRaw<T = unknown>(query: RawQuery): Promise<T> {
     return emulateRawLock(query) as T;
   },
+
+  // SCRUM-43 (review): solo el `SET LOCAL lock_timeout` de setLockTimeout; cualquier otra SQL lanza.
+  async $executeRawUnsafe(sql: string): Promise<number> {
+    if (sql !== SET_LOCK_TIMEOUT_SQL) {
+      throw new Error(`prismaMock: $executeRawUnsafe no soportado: ${sql}`);
+    }
+    lockTimeoutSets += 1;
+    return 0;
+  },
 };
 
 /**
@@ -895,7 +908,13 @@ export function __resetMockPrisma(): void {
   matchCounter = 0;
   createError = null;
   rawLockLog.length = 0;
+  lockTimeoutSets = 0;
   transactionOptions.length = 0;
+}
+
+/** Cantidad de `SET LOCAL lock_timeout` ejecutados (uno por transacción). */
+export function __lockTimeoutSets(): number {
+  return lockTimeoutSets;
 }
 
 /** Locks emulados por `$queryRaw`, en orden de llamada (SCRUM-43). */

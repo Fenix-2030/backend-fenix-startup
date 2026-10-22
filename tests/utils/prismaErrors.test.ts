@@ -13,7 +13,31 @@ describe('mapPrismaError', () => {
     expect(mapped?.message).toBe(SERVICE_BUSY_MESSAGE);
   });
 
+  it('lock timeout vía $queryRaw (P2010 + meta.code 55P03, forma real de PG17) → 503', () => {
+    const err = Object.assign(new Error('Raw query failed. Code: `55P03`.'), {
+      code: 'P2010',
+      meta: { code: '55P03', message: 'ERROR: canceling statement due to lock timeout' },
+    });
+    expect(mapPrismaError(err)?.status).toBe(503);
+  });
+
+  it('lock timeout vía consulta del ORM (UnknownRequestError con code "55P03", forma real de PG17) → 503', () => {
+    const err = Object.assign(
+      new Error(
+        'Error occurred during query execution:\nConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "55P03", message: "canceling statement due to lock timeout" }) })',
+      ),
+      { name: 'PrismaClientUnknownRequestError' },
+    );
+    expect(mapPrismaError(err)?.status).toBe(503);
+  });
+
   it.each([
+    ['P2010 con otro SQLSTATE', Object.assign(new Error('x'), { code: 'P2010', meta: { code: '23505' } })],
+    [
+      'UnknownRequestError con otro SQLSTATE',
+      Object.assign(new Error('PostgresError { code: "40P01" }'), { name: 'PrismaClientUnknownRequestError' }),
+    ],
+    ['Error genérico que menciona 55P03', new Error('code: "55P03"')],
     ['otro código de Prisma', Object.assign(new Error('x'), { code: 'P2002' })],
     ['Error sin código', new Error('x')],
     ['null', null],

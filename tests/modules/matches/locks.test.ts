@@ -17,6 +17,7 @@ import {
   __storedMatches,
   __storedTeamById,
   __storedTeamMembers,
+  __lockTimeoutSets,
   __transactionOptions,
   prisma as mockPrisma,
 } from '../../helpers/prismaMock';
@@ -64,6 +65,8 @@ describe('SCRUM-43: locks de equipos en partidos', () => {
       expect(res.status).toBe(201);
       expect(__rawLockLog()).toEqual(['team:share', 'member:share']);
       expect(__transactionOptions()).toEqual([TX_OPTS]);
+      // Cada transacción acota la espera de locks (review SCRUM-43).
+      expect(__lockTimeoutSets()).toBe(__transactionOptions().length);
     });
 
     it.each([
@@ -121,6 +124,8 @@ describe('SCRUM-43: locks de equipos en partidos', () => {
       expect(res.status).toBe(200);
       expect(__rawLockLog()).toEqual(['team:share']);
       expect(__transactionOptions()).toEqual([TX_OPTS]);
+      // Cada transacción acota la espera de locks (review SCRUM-43).
+      expect(__lockTimeoutSets()).toBe(__transactionOptions().length);
     });
 
     it.each(['accept', 'reject'])('%s: equipo archivado en carrera (visto bajo lock) → 409 sin escribir', async (action) => {

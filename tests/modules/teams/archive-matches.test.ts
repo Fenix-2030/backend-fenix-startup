@@ -15,11 +15,12 @@ import {
   __seedTeamMember,
   __storedMatchById,
   __storedTeamById,
+  __lockTimeoutSets,
   __transactionOptions,
   prisma as mockPrisma,
 } from '../../helpers/prismaMock';
 
-const UPCOMING_MESSAGE = 'El equipo tiene partidos confirmados próximos. Cancélalos antes de archivarlo.';
+const UPCOMING_MESSAGE = 'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
 const PAST_START = new Date('2020-01-15T18:00:00.000Z');
 
 /** SCRUM-43: archivar un equipo y su efecto sobre los partidos (mock de Prisma). */
@@ -122,6 +123,8 @@ describe('DELETE /api/teams/:teamId — partidos del equipo (SCRUM-43)', () => {
     // 1º lock exclusivo del equipo, después los partidos propuestos.
     expect(__rawLockLog()).toEqual(['team:update', 'matches:update']);
     expect(__transactionOptions()).toContainEqual({ maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS });
+    // Cada transacción acota la espera de locks (review SCRUM-43).
+    expect(__lockTimeoutSets()).toBe(__transactionOptions().length);
   });
 
   it('equipo archivado en carrera (detectado bajo lock) → 404 sin escribir', async () => {
