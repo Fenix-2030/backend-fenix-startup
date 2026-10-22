@@ -1,145 +1,260 @@
 import request from 'supertest';
 import {
   bearer,
-  createMatchViaApi,
   createTestApp,
-  seedMatchScenario,
+  seedLegacyMatch,
+  seedProposalWorld,
+  seedSidedMatch,
   seedUser,
-  validMatchBody,
+  type ProposalActors,
+  type ProposalScenario,
   type TestUser,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
-  __seedMatch,
   __seedTeam,
   __seedTeamMember,
-  __seedVenue,
+  prisma as mockPrisma,
 } from '../../helpers/prismaMock';
 
-describe('GET /api/matches (SCRUM-17, AC-03)', () => {
+interface SummaryBody {
+  id: string;
+  status: string;
+  viewer: { canAccept: boolean; canReject: boolean; canCancel: boolean; isOwner: boolean; myTeamSide: string | null };
+}
+
+describe('GET /api/matches — listado y bandeja paginados (SCRUM-39, AC-16..AC-18)', () => {
   let app: ReturnType<typeof createTestApp>;
-  let owner: TestUser;
-  let member: TestUser;
-  let foreign: TestUser;
-  let scenario: { venueId: string; teamId: string };
+  let actors: ProposalActors;
+  let scenario: ProposalScenario;
 
   beforeEach(async () => {
     __resetMockPrisma();
     app = createTestApp();
-    owner = await seedUser('owner@fenix.app', 'Owner Partido');
-    member = await seedUser('member@fenix.app', 'Miembro Equipo');
-    foreign = await seedUser('foreign@fenix.app', 'Ajeno Total');
-    scenario = seedMatchScenario(owner);
-    __seedTeamMember({ teamId: scenario.teamId, userId: member.id, role: 'jugador' });
+    ({ actors, scenario } = await seedProposalWorld());
   });
 
-  it('AC-03: lista partidos donde soy owner O miembro (sin los ajenos), orden startAt asc', async () => {
-    // A: owner es owner (creado vía API, más tarde).
-    const matchA = await createMatchViaApi(
-      app,
-      owner,
-      validMatchBody(scenario, [scenario.teamId]),
-    );
-    // B: owner es solo miembro del equipo (creado antes: startAt más temprano).
-    const earlyVenue = __seedVenue({ name: 'Cancha Temprana', ownerId: member.id });
-    const earlyTeam = __seedTeam({ name: 'Madrugadores', sport: 'futbol' });
-    __seedTeamMember({ teamId: earlyTeam.id, userId: member.id, role: 'capitan' });
-    __seedTeamMember({ teamId: earlyTeam.id, userId: owner.id, role: 'jugador' });
-    const matchB = await createMatchViaApi(app, member, {
-      ...validMatchBody({ venueId: earlyVenue.id, teamId: earlyTeam.id }, [earlyTeam.id]),
-      startAt: '2029-05-01T18:00:00.000Z', // B es más temprano que A
-      endAt: '2029-05-01T19:00:00.000Z',
-    });
-    // C: ajeno a owner y a member (foreign es owner).
-    const foreignVenue = __seedVenue({ name: 'Cancha Ajena', ownerId: foreign.id });
-    const foreignTeam = __seedTeam({ name: 'Extranjeros', sport: 'futbol' });
-    __seedTeamMember({ teamId: foreignTeam.id, userId: foreign.id, role: 'capitan' });
-    const matchC = await createMatchViaApi(
-      app,
-      foreign,
-      validMatchBody({ venueId: foreignVenue.id, teamId: foreignTeam.id }, [foreignTeam.id]),
-    );
+  function list(user: TestUser, qs = ''): request.Test {
+    return request(app).get(`/api/matches${qs}`).set('Authorization', bearer(user));
+  }
 
-    const res = await request(app).get('/api/matches').set('Authorization', bearer(owner));
+  function ids(body: { data: { matches: SummaryBody[] } }): string[] {
+    return body.data.matches.map((m) => m.id);
+  }
+
+  /** Escenario AC-16: 2 propuestos → B, 1 confirmado → B, 1 propuesto → C. */
+  async function seedInbox(): Promise<{ early: string; late: string; confirmed: string; toC: string }> {
+    const teamC = __seedTeam({ name: 'Los Cóndores', sport: 'futbol' });
+    const captainC = await seedUser('capitan.c@fenix.app', 'Capitán C');
+    __seedTeamMember({ teamId: teamC.id, userId: captainC.id, role: 'capitan' });
+    // Se siembra el tardío primero para probar que el orden es por startAt, no por inserción.
+    const late = seedSidedMatch(scenario, actors.proposer.id, { startAt: new Date('2030-03-01T18:00:00.000Z') });
+    const early = seedSidedMatch(scenario, actors.proposer.id, { startAt: new Date('2030-02-01T18:00:00.000Z') });
+    const confirmed = seedSidedMatch(scenario, actors.proposer.id, {
+      status: 'confirmado',
+      startAt: new Date('2030-01-20T18:00:00.000Z'),
+    });
+    const toC = seedSidedMatch(scenario, actors.proposer.id, {
+      rivalTeamId: teamC.id,
+      startAt: new Date('2030-01-10T18:00:00.000Z'),
+    });
+    return { early: early.id, late: late.id, confirmed: confirmed.id, toC: toC.id };
+  }
+
+  it('AC-16: bandeja ?scope=received&status=propuesto → los 2 de B, asc por startAt, total=2 (R y J)', async () => {
+    const inbox = await seedInbox();
+
+    const asR = await list(actors.rivalCaptain, '?scope=received&status=propuesto');
+    const asJ = await list(actors.rivalPlayer, '?scope=received&status=propuesto');
+
+    for (const res of [asR, asJ]) {
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('success');
+      expect(ids(res.body)).toEqual([inbox.early, inbox.late]);
+      expect(res.body.data).toMatchObject({ total: 2, limit: 20, offset: 0 });
+    }
+    expect((asR.body.data.matches as SummaryBody[]).every((m) => m.viewer.canAccept && m.viewer.canReject)).toBe(true);
+    expect((asJ.body.data.matches as SummaryBody[]).every((m) => !m.viewer.canAccept && !m.viewer.canReject)).toBe(true);
+  });
+
+  it('AC-16: el proponente no ve sus propuestas en received (solo en sent/all)', async () => {
+    await seedInbox();
+
+    const res = await list(actors.proposer, '?scope=received');
 
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('success');
-    const ids = (res.body.data.matches as { id: string }[]).map((m) => m.id);
-    expect(ids).toEqual([matchB.id, matchA.id]); // startAt asc: B antes que A
-    expect(ids).not.toContain(matchC.id);
+    expect(res.body.data.matches).toEqual([]);
+    expect(res.body.data.total).toBe(0);
   });
 
-  it('AC-03: ?status=cancelado filtra solo los de ese estado', async () => {
-    const match = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
-    __seedMatch({
-      venueId: scenario.venueId,
-      ownerId: owner.id,
-      status: 'cancelado',
-      startAt: new Date('2029-01-01T18:00:00.000Z'),
-      endAt: new Date('2029-01-01T19:00:00.000Z'),
-    });
+  it('AC-16: received sin status incluye el confirmado hacia B', async () => {
+    const inbox = await seedInbox();
 
-    const res = await request(app)
-      .get('/api/matches?status=cancelado')
-      .set('Authorization', bearer(owner));
+    const res = await list(actors.rivalCaptain, '?scope=received');
+
+    expect(ids(res.body)).toEqual([inbox.confirmed, inbox.early, inbox.late]);
+    expect(res.body.data.total).toBe(3);
+  });
+
+  it('AC-17: limit=1&offset=1 → segundo elemento con total correcto', async () => {
+    const inbox = await seedInbox();
+
+    const res = await list(actors.rivalCaptain, '?scope=received&status=propuesto&limit=1&offset=1');
 
     expect(res.status).toBe(200);
-    const matches = res.body.data.matches as { id: string; status: string }[];
-    expect(matches).toHaveLength(1);
-    expect(matches[0].status).toBe('cancelado');
-    expect(matches[0].id).not.toBe(match.id);
+    expect(ids(res.body)).toEqual([inbox.late]);
+    expect(res.body.data).toMatchObject({ total: 2, limit: 1, offset: 1 });
   });
 
-  it('AC-03: ?status=x responde 400 con errors[] (field status)', async () => {
-    const res = await request(app).get('/api/matches?status=x').set('Authorization', bearer(owner));
+  it('AC-17: offset más allá del total → página vacía con total real', async () => {
+    await seedInbox();
+
+    const res = await list(actors.rivalCaptain, '?scope=received&offset=10');
+
+    expect(res.body.data.matches).toEqual([]);
+    expect(res.body.data.total).toBe(3);
+  });
+
+  it('AC-17: empate de startAt → desempate estable por id asc', async () => {
+    const at = new Date('2030-05-01T18:00:00.000Z');
+    const a = seedSidedMatch(scenario, actors.proposer.id, { startAt: at });
+    const b = seedSidedMatch(scenario, actors.proposer.id, { startAt: at });
+
+    const res = await list(actors.rivalCaptain, '?scope=received');
+
+    expect(ids(res.body)).toEqual([a.id, b.id].sort());
+  });
+
+  it.each([
+    { qs: '?limit=0', field: 'limit' },
+    { qs: '?limit=51', field: 'limit' },
+    { qs: '?limit=abc', field: 'limit' },
+    { qs: '?limit=1.5', field: 'limit' },
+    { qs: '?offset=-1', field: 'offset' },
+    { qs: '?offset=x', field: 'offset' },
+    { qs: '?scope=x', field: 'scope' },
+    { qs: '?scope=RECEIVED', field: 'scope' },
+    { qs: '?status=X', field: 'status' },
+    { qs: '?status=PROPUESTO', field: 'status' },
+    { qs: '?scope=all&scope=sent', field: 'scope' },
+  ])('AC-17: $qs → 400 errors[$field]', async ({ qs, field }) => {
+    const res = await list(actors.rivalCaptain, qs);
 
     expect(res.status).toBe(400);
     expect(res.body.status).toBe('error');
     expect(res.body.message).toBe('Parámetros de búsqueda inválidos');
-    expect(res.body.errors).toEqual(
-      expect.arrayContaining([expect.objectContaining({ field: 'status' })]),
-    );
+    expect(res.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ field })]));
   });
 
-  it('AC-03: ?status con mayúsculas es 400 (enum wire lowercase exacto)', async () => {
-    const res = await request(app)
-      .get('/api/matches?status=PROPUESTO')
-      .set('Authorization', bearer(owner));
+  it('AC-17: limit=50 y status=rechazado son válidos', async () => {
+    const rejected = seedSidedMatch(scenario, actors.proposer.id, { status: 'rechazado' });
 
-    expect(res.status).toBe(400);
-  });
-
-  it('AC-03: devuelve { matches: [] } cuando no participo en ninguno', async () => {
-    await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
-
-    const res = await request(app).get('/api/matches').set('Authorization', bearer(foreign));
+    const res = await list(actors.proposer, '?limit=50&status=rechazado');
 
     expect(res.status).toBe(200);
-    expect(res.body.data.matches).toEqual([]);
+    expect(ids(res.body)).toEqual([rejected.id]);
   });
 
-  it('AC-03: el miembro (no owner) ve el partido del equipo al que pertenece', async () => {
-    const match = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
+  it.each(['all', 'received', 'sent'])(
+    'AC-17: scope=%s consulta con where SQL, orden total y paginación; count con el MISMO where',
+    async (scope) => {
+      await seedInbox();
+      const findMany = jest.spyOn(mockPrisma.match, 'findMany');
+      const count = jest.spyOn(mockPrisma.match, 'count');
 
-    const res = await request(app).get('/api/matches').set('Authorization', bearer(member));
+      await list(actors.rivalCaptain, `?scope=${scope}&limit=5&offset=1`);
 
-    expect(res.status).toBe(200);
-    const ids = (res.body.data.matches as { id: string }[]).map((m) => m.id);
-    expect(ids).toContain(match.id);
+      expect(findMany).toHaveBeenCalledTimes(1);
+      const args = findMany.mock.calls[0][0];
+      expect(args.where).toBeDefined();
+      expect(Object.keys(args.where ?? {}).length).toBeGreaterThan(0);
+      expect(args.orderBy).toEqual([{ startAt: 'asc' }, { id: 'asc' }]);
+      expect(args.skip).toBe(1);
+      expect(args.take).toBe(5);
+      expect(count).toHaveBeenCalledWith({ where: args.where });
+      findMany.mockRestore();
+      count.mockRestore();
+    },
+  );
+
+  it('AC-17: el mock prohíbe match.findMany sin where (guard del test)', async () => {
+    await expect(mockPrisma.match.findMany({})).rejects.toThrow('sin where');
   });
 
-  it('AC-03: ordena por startAt asc también entre partidos de distinto owner', async () => {
-    const second = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
-    const early = await createMatchViaApi(app, member, {
-      ...validMatchBody(scenario, [scenario.teamId]),
-      startAt: '2029-05-01T18:00:00.000Z',
-      endAt: '2029-05-01T19:00:00.000Z',
+  it('AC-18: scope=all (default) = owner o miembro de cualquier equipo del partido, sin ajenos, asc', async () => {
+    const inbox = await seedInbox();
+    const foreignTeam = __seedTeam({ name: 'Ajenos', sport: 'futbol' });
+    const foreignTeam2 = __seedTeam({ name: 'Ajenos 2', sport: 'futbol' });
+    const foreign = seedSidedMatch(scenario, actors.outsider.id, {
+      proposerTeamId: foreignTeam.id,
+      rivalTeamId: foreignTeam2.id,
     });
 
-    const res = await request(app).get('/api/matches').set('Authorization', bearer(owner));
+    const asOwner = await list(actors.proposer);
+    const asProposerPlayer = await list(actors.proposerPlayer);
+    const asRivalPlayer = await list(actors.rivalPlayer, '?scope=all');
+
+    const allMine = [inbox.toC, inbox.confirmed, inbox.early, inbox.late];
+    expect(ids(asOwner.body)).toEqual(allMine);
+    expect(asOwner.body.data.total).toBe(4);
+    expect(ids(asProposerPlayer.body)).toEqual(allMine);
+    expect(ids(asRivalPlayer.body)).toEqual([inbox.confirmed, inbox.early, inbox.late]);
+    expect(ids(asOwner.body)).not.toContain(foreign.id);
+  });
+
+  it('AC-18: scope=all incluye partidos donde soy owner aunque no sea miembro de ningún equipo', async () => {
+    const lonelyOwner = await seedUser('solo.owner@fenix.app', 'Owner Solo');
+    const match = seedSidedMatch(scenario, lonelyOwner.id);
+
+    const res = await list(lonelyOwner);
+
+    expect(ids(res.body)).toEqual([match.id]);
+    expect((res.body.data.matches as SummaryBody[])[0].viewer).toEqual({
+      isOwner: true,
+      myTeamSide: null,
+      canAccept: false,
+      canReject: false,
+      canCancel: true,
+    });
+  });
+
+  it('AC-18: scope=sent → solo ownerId=U', async () => {
+    const inbox = await seedInbox();
+    // R propone a A: R es owner de este; U solo es miembro (rival).
+    const reverse = seedSidedMatch(scenario, actors.rivalCaptain.id, {
+      proposerTeamId: scenario.rivalTeamId,
+      rivalTeamId: scenario.proposerTeamId,
+    });
+
+    const asU = await list(actors.proposer, '?scope=sent');
+    const asR = await list(actors.rivalCaptain, '?scope=sent');
+
+    expect(ids(asU.body)).toEqual([inbox.toC, inbox.confirmed, inbox.early, inbox.late]);
+    expect(ids(asU.body)).not.toContain(reverse.id);
+    expect(ids(asR.body)).toEqual([reverse.id]);
+  });
+
+  it('AC-18: sin partidos → { matches: [], total: 0 }', async () => {
+    const res = await list(actors.outsider);
 
     expect(res.status).toBe(200);
-    const ids = (res.body.data.matches as { id: string }[]).map((m) => m.id);
-    expect(ids).toEqual([early.id, second.id]);
+    expect(res.body.data).toEqual({ matches: [], total: 0, limit: 20, offset: 0 });
+  });
+
+  it('AC-20: un partido legado (side NULL) sale en all pero NO en received', async () => {
+    const legacy = seedLegacyMatch(scenario, actors.proposer.id);
+
+    const all = await list(actors.rivalCaptain, '?scope=all');
+    const received = await list(actors.rivalCaptain, '?scope=received');
+
+    expect(ids(all.body)).toEqual([legacy.id]);
+    expect((all.body.data.matches as SummaryBody[])[0].viewer).toEqual({
+      isOwner: false,
+      myTeamSide: null,
+      canAccept: false,
+      canReject: false,
+      canCancel: false,
+    });
+    expect(ids(received.body)).toEqual([]);
   });
 });

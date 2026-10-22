@@ -22,10 +22,11 @@ function sendRequest(app: Express, method: Method, url: string): request.Test {
 }
 
 /**
- * AC-08: los 5 endpoints de /api/matches exigen access token válido y
- * responden el MISMO 401 fail-closed (sin distinguir causas).
+ * AC-08 (SCRUM-17) + SCRUM-39: los endpoints de /api/matches (POST, GET,
+ * GET/:id, POST/:id/accept, POST/:id/reject, DELETE/:id) exigen access token
+ * válido y responden el MISMO 401 fail-closed (sin distinguir causas).
  */
-describe('Autenticación de /api/matches (SCRUM-17, AC-08)', () => {
+describe('Autenticación de /api/matches (SCRUM-17 AC-08, SCRUM-39)', () => {
   let app: ReturnType<typeof createTestApp>;
   let user: TestUser;
   let matchId: string;
@@ -43,7 +44,8 @@ describe('Autenticación de /api/matches (SCRUM-17, AC-08)', () => {
     { desc: 'POST /api/matches', method: 'post', path: '/api/matches', body: { sport: 'futbol' } },
     { desc: 'GET /api/matches', method: 'get', path: '/api/matches', body: undefined },
     { desc: 'GET /api/matches/:id', method: 'get', path: '/api/matches/{id}', body: undefined },
-    { desc: 'PATCH /api/matches/:id', method: 'patch', path: '/api/matches/{id}', body: { sport: 'basquetbol' } },
+    { desc: 'POST /api/matches/:id/accept', method: 'post', path: '/api/matches/{id}/accept', body: undefined },
+    { desc: 'POST /api/matches/:id/reject', method: 'post', path: '/api/matches/{id}/reject', body: undefined },
     { desc: 'DELETE /api/matches/:id', method: 'delete', path: '/api/matches/{id}', body: undefined },
   ])('AC-08: sin token, $desc responde 401', async ({ method, path, body }) => {
     const url = path.replace('{id}', matchId);
@@ -51,6 +53,12 @@ describe('Autenticación de /api/matches (SCRUM-17, AC-08)', () => {
 
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'error', message: 'Sesión inválida o expirada' });
+  });
+
+  it('PATCH sin token sigue respondiendo 401 (el requireAuth del router corre antes del 404)', async () => {
+    const res = await request(app).patch(`/api/matches/${matchId}`).send({ status: 'confirmado' });
+
+    expect(res.status).toBe(401);
   });
 
   it('AC-08: token malformado (no Bearer) responde 401', async () => {

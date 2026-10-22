@@ -3,118 +3,173 @@ import {
   bearer,
   createMatchViaApi,
   createTestApp,
-  seedMatchScenario,
-  seedUser,
-  validMatchBody,
-  type TestUser,
+  proposalBody,
+  seedLegacyMatch,
+  seedProposalWorld,
+  seedSidedMatch,
+  type ProposalActors,
+  type ProposalScenario,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
-  __seedMatch,
-  __seedTeamMember,
   __storedMatchById,
   __storedMatches,
+  prisma as mockPrisma,
 } from '../../helpers/prismaMock';
 
-describe('DELETE /api/matches/:matchId — cancelación (SCRUM-17, AC-07)', () => {
+describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () => {
   let app: ReturnType<typeof createTestApp>;
-  let owner: TestUser;
-  let member: TestUser;
-  let foreign: TestUser;
-  let scenario: { venueId: string; teamId: string };
+  let actors: ProposalActors;
+  let scenario: ProposalScenario;
 
   beforeEach(async () => {
     __resetMockPrisma();
     app = createTestApp();
-    owner = await seedUser('owner@fenix.app', 'Owner Partido');
-    member = await seedUser('member@fenix.app', 'Miembro Equipo');
-    foreign = await seedUser('foreign@fenix.app', 'Ajeno Total');
-    scenario = seedMatchScenario(owner);
-    __seedTeamMember({ teamId: scenario.teamId, userId: member.id, role: 'jugador' });
+    ({ actors, scenario } = await seedProposalWorld());
   });
 
-  it('AC-07: DELETE sobre propuesto → 204 y GET posterior muestra status cancelado (soft, la fila se conserva)', async () => {
-    const created = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
+  it('AC-13: el owner cancela un propuesto → 204; soft (la fila se conserva) y GET muestra cancelado', async () => {
+    const created = await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
 
     const del = await request(app)
       .delete(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(owner));
+      .set('Authorization', bearer(actors.proposer));
 
     expect(del.status).toBe(204);
     expect(del.body).toEqual({});
-
-    // Soft-delete: la fila SIGUE en BD (prohibido hard-delete).
     expect(__storedMatches()).toHaveLength(1);
     expect(__storedMatchById(created.id as string)?.status).toBe('cancelado');
 
     const get = await request(app)
       .get(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(owner));
+      .set('Authorization', bearer(actors.rivalCaptain));
     expect(get.status).toBe(200);
     expect(get.body.data.status).toBe('cancelado');
+    expect(get.body.data.viewer).toMatchObject({ canAccept: false, canReject: false, canCancel: false });
   });
 
-  it('AC-07: DELETE sobre confirmado → 204 (transición confirmado→cancelado)', async () => {
-    const match = __seedMatch({ venueId: scenario.venueId, ownerId: owner.id, status: 'confirmado' });
+  it('AC-13: el owner cancela un confirmado → 204', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id, { status: 'confirmado' });
 
     const res = await request(app)
       .delete(`/api/matches/${match.id}`)
-      .set('Authorization', bearer(owner));
+      .set('Authorization', bearer(actors.proposer));
 
     expect(res.status).toBe(204);
     expect(__storedMatchById(match.id)?.status).toBe('cancelado');
   });
 
-  it('AC-07: repetir el DELETE es idempotente (204 de nuevo, sin corromper estado)', async () => {
-    const created = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
+  it('AC-13: repetir el DELETE es idempotente (204 de nuevo)', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
 
-    const first = await request(app)
-      .delete(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(owner));
-    const second = await request(app)
-      .delete(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(owner));
+    const first = await request(app).delete(`/api/matches/${match.id}`).set('Authorization', bearer(actors.proposer));
+    const second = await request(app).delete(`/api/matches/${match.id}`).set('Authorization', bearer(actors.proposer));
 
     expect(first.status).toBe(204);
     expect(second.status).toBe(204);
-    expect(__storedMatchById(created.id as string)?.status).toBe('cancelado');
+    expect(__storedMatchById(match.id)?.status).toBe('cancelado');
   });
 
-  it('AC-07: un no-owner (participante) recibe 403', async () => {
-    const created = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
+  it('AC-13: cancelar un rechazado → 409 sin cambios', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id, { status: 'rechazado' });
 
     const res = await request(app)
-      .delete(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(member));
+      .delete(`/api/matches/${match.id}`)
+      .set('Authorization', bearer(actors.proposer));
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ status: 'error', message: 'El partido no se puede cancelar en este estado' });
+    expect(__storedMatchById(match.id)?.status).toBe('rechazado');
+  });
+
+  it('AC-13: el capitán rival → 403 sin cambios', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
+
+    const res = await request(app)
+      .delete(`/api/matches/${match.id}`)
+      .set('Authorization', bearer(actors.rivalCaptain));
 
     expect(res.status).toBe(403);
-    expect(__storedMatchById(created.id as string)?.status).toBe('propuesto');
+    expect(res.body).toEqual({ status: 'error', message: 'Solo el dueño del partido puede realizar esta acción' });
+    expect(__storedMatchById(match.id)?.status).toBe('propuesto');
   });
 
-  it('AC-07: un NO participante recibe 404 (sin leak)', async () => {
-    const created = await createMatchViaApi(app, owner, validMatchBody(scenario, [scenario.teamId]));
+  it('AC-13: un jugador del proponente (participante no owner) → 403', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
 
     const res = await request(app)
-      .delete(`/api/matches/${created.id}`)
-      .set('Authorization', bearer(foreign));
+      .delete(`/api/matches/${match.id}`)
+      .set('Authorization', bearer(actors.proposerPlayer));
+
+    expect(res.status).toBe(403);
+  });
+
+  it('AC-13: un no participante → 404 (sin leak)', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
+
+    const res = await request(app)
+      .delete(`/api/matches/${match.id}`)
+      .set('Authorization', bearer(actors.outsider));
 
     expect(res.status).toBe(404);
+    expect(__storedMatchById(match.id)?.status).toBe('propuesto');
   });
 
-  it('AC-07: partido inexistente responde 404', async () => {
+  it('AC-13: la transición usa updateMany condicionado a propuesto|confirmado', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
+    const spy = jest.spyOn(mockPrisma.match, 'updateMany');
+    const updateSpy = jest.spyOn(mockPrisma.match, 'update');
+
+    await request(app).delete(`/api/matches/${match.id}`).set('Authorization', bearer(actors.proposer));
+
+    expect(spy).toHaveBeenCalledWith({
+      where: { id: match.id, status: { in: ['propuesto', 'confirmado'] } },
+      data: { status: 'cancelado' },
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    updateSpy.mockRestore();
+  });
+
+  it('AC-13: si el partido desaparece entre el updateMany y la relectura → 404', async () => {
+    const match = seedSidedMatch(scenario, actors.proposer.id);
+    const updateMany = jest.spyOn(mockPrisma.match, 'updateMany').mockResolvedValueOnce({ count: 0 });
+    const original = mockPrisma.match.findUnique.bind(mockPrisma.match);
+    const findUnique = jest
+      .spyOn(mockPrisma.match, 'findUnique')
+      .mockImplementationOnce(original)
+      .mockResolvedValueOnce(null);
+
     const res = await request(app)
+      .delete(`/api/matches/${match.id}`)
+      .set('Authorization', bearer(actors.proposer));
+
+    expect(res.status).toBe(404);
+    updateMany.mockRestore();
+    findUnique.mockRestore();
+  });
+
+  it('AC-20: el owner puede cancelar un partido legado (side NULL)', async () => {
+    const legacy = seedLegacyMatch(scenario, actors.proposer.id);
+
+    const res = await request(app)
+      .delete(`/api/matches/${legacy.id}`)
+      .set('Authorization', bearer(actors.proposer));
+
+    expect(res.status).toBe(204);
+    expect(__storedMatchById(legacy.id)?.status).toBe('cancelado');
+  });
+
+  it('partido inexistente → 404; id malformado → 400', async () => {
+    const missing = await request(app)
       .delete('/api/matches/match-inexistente')
-      .set('Authorization', bearer(owner));
+      .set('Authorization', bearer(actors.proposer));
+    const malformed = await request(app)
+      .delete('/api/matches/id%20malo!')
+      .set('Authorization', bearer(actors.proposer));
 
-    expect(res.status).toBe(404);
-  });
-
-  it('AC-07: id malformado responde 400', async () => {
-    const res = await request(app)
-      .delete('/api/matches/id%20con%20espacios%20y%20s%C3%ADmbolos!')
-      .set('Authorization', bearer(owner));
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ status: 'error', message: 'El id del partido es inválido' });
+    expect(missing.status).toBe(404);
+    expect(malformed.status).toBe(400);
+    expect(malformed.body).toEqual({ status: 'error', message: 'El id del partido es inválido' });
   });
 });
