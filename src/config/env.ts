@@ -21,6 +21,20 @@ const DEFAULT_PORT = 3000;
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 const CORS_ORIGIN_PATTERN = /^https?:\/\/\S+$/;
 
+/** Origin canónico (como lo envía el navegador) o error si trae path/query/hash. */
+function normalizeCorsOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`CORS_ORIGINS inválida: "${value}" debe ser una URL http(s) absoluta`);
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') {
+    throw new Error(`CORS_ORIGINS inválida: "${value}" debe ser solo scheme://host[:puerto], sin path`);
+  }
+  return url.origin;
+}
+
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   let port = DEFAULT_PORT;
   const portRaw = source.PORT?.trim();
@@ -65,6 +79,11 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       throw new Error(`CORS_ORIGINS inválida: "${origin}" debe ser una URL http(s) absoluta`);
     }
   }
+  // Review SCRUM-25 (O2): CORS y el guard CSRF comparan el header Origin como
+  // string exacto; se normaliza cada valor al origin canónico del navegador
+  // (minúsculas, sin puerto por defecto, IDN en punycode, sin barra final).
+  // Un valor con path, query o hash es un error de configuración.
+  const normalizedCorsOrigins = corsOrigins.map(normalizeCorsOrigin);
 
   let cookieSecure = nodeEnv === 'production';
   const cookieSecureRaw = source.COOKIE_SECURE?.trim();
@@ -81,7 +100,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     DATABASE_URL: databaseUrl,
     JWT_SECRET: jwtSecret,
     NODE_ENV: nodeEnv,
-    CORS_ORIGINS: corsOrigins,
+    CORS_ORIGINS: normalizedCorsOrigins,
     COOKIE_SECURE: cookieSecure,
   };
 }

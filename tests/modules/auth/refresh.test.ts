@@ -31,6 +31,7 @@ describe('POST /api/auth/refresh', () => {
 
     const res = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${refreshToken}`);
 
     expect(res.status).toBe(200);
@@ -54,12 +55,14 @@ describe('POST /api/auth/refresh', () => {
     const { app, refreshToken } = await registerAndGetRefreshToken();
     const first = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${refreshToken}`);
     expect(first.status).toBe(200);
 
     const rotated = getRefreshTokenFromCookie(first);
     const second = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${rotated}`);
     expect(second.status).toBe(200);
   });
@@ -70,7 +73,8 @@ describe('POST /api/auth/refresh', () => {
     { desc: 'cookie inválida (garbage)', cookie: 'refreshToken=no-es-un-jwt' },
   ])('BE-10: 401 "Sesión inválida o expirada" — $desc', async ({ cookie }) => {
     const { app } = await registerAndGetRefreshToken();
-    const req = request(app).post('/api/auth/refresh');
+    const req = request(app).post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173');
     if (cookie !== null) {
       req.set('Cookie', cookie);
     }
@@ -89,6 +93,7 @@ describe('POST /api/auth/refresh', () => {
 
     const res = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${accessToken}`);
 
     expect(res.status).toBe(401);
@@ -105,6 +110,7 @@ describe('POST /api/auth/refresh', () => {
 
     const res = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${expired}`);
 
     expect(res.status).toBe(401);
@@ -121,6 +127,7 @@ describe('POST /api/auth/refresh', () => {
 
     const res = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${foreign}`);
 
     expect(res.status).toBe(401);
@@ -137,6 +144,7 @@ describe('POST /api/auth/refresh', () => {
 
     const res = await request(app)
       .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
       .set('Cookie', `refreshToken=${ghost}`);
 
     expect(res.status).toBe(401);

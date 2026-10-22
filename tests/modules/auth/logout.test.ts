@@ -22,7 +22,8 @@ describe('POST /api/auth/logout', () => {
     });
     expect(register.status).toBe(201);
 
-    const res = await request(app).post('/api/auth/logout');
+    const res = await request(app).post('/api/auth/logout')
+      .set('Origin', 'http://localhost:5173');
 
     expect(res.status).toBe(204);
     expect(res.text).toBe('');
@@ -36,10 +37,12 @@ describe('POST /api/auth/logout', () => {
 
   it('BE-11: un segundo logout sigue respondiendo 204 (idempotente)', async () => {
     const app = createTestApp();
-    const first = await request(app).post('/api/auth/logout');
+    const first = await request(app).post('/api/auth/logout')
+      .set('Origin', 'http://localhost:5173');
     expect(first.status).toBe(204);
 
-    const second = await request(app).post('/api/auth/logout');
+    const second = await request(app).post('/api/auth/logout')
+      .set('Origin', 'http://localhost:5173');
     expect(second.status).toBe(204);
   });
 });

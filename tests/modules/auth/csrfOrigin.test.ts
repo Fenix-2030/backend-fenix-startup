@@ -191,19 +191,51 @@ describe('CSRF: validación de Origin/Referer en /api/auth/*', () => {
     });
   });
 
-  describe('sin Origin ni Referer (clientes no-browser)', () => {
+  describe('sin Origin ni Referer', () => {
     it.each([
       ['register', 201],
       ['login', 200],
-      ['refresh', 200],
-      ['logout', 204],
-    ] as const)('POST /%s sin cabeceras → %i', async (endpoint, status) => {
+    ] as const)('POST /%s sin cabeceras (cliente no-browser) → %i', async (endpoint, status) => {
       const { app, refreshToken } = await setup();
       const body = endpoint === 'register' ? { ...BODIES.register, email: 'otro@fenix.app' } : BODIES[endpoint];
 
       const res = await post(app, endpoint, refreshToken).send(body);
 
       expect(res.status).toBe(status);
+    });
+
+    // Review de seguridad O1: las rutas que usan la cookie fallan cerrado sin cabeceras.
+    it.each(['refresh', 'logout'] as const)('POST /%s sin cabeceras → 403 sin efectos', async (endpoint) => {
+      const { app, refreshToken } = await setup();
+
+      const res = await post(app, endpoint, refreshToken);
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(FORBIDDEN_BODY);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      expectNoServiceCalls();
+    });
+
+    // O4: variantes de ruta que Express también enruta al handler (case-insensitive, barra final).
+    it.each(['/API/AUTH/refresh', '/api/auth/refresh/', '/Api/Auth/Logout'])(
+      'POST %s sin cabeceras → 403 (mismo matching que el router)',
+      async (path) => {
+        const { app, refreshToken } = await setup();
+
+        const res = await request(app).post(path).set('Cookie', `refreshToken=${refreshToken}`);
+
+        expect(res.status).toBe(403);
+        expectNoServiceCalls();
+      },
+    );
+
+    it.each(['/API/AUTH/refresh', '/api/auth/refresh/'])('POST %s con Origin ajeno → 403', async (path) => {
+      const { app, refreshToken } = await setup();
+
+      const res = await request(app).post(path).set('Origin', 'https://evil.example').set('Cookie', `refreshToken=${refreshToken}`);
+
+      expect(res.status).toBe(403);
+      expectNoServiceCalls();
     });
   });
 

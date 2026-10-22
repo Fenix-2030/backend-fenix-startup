@@ -12,6 +12,15 @@ import { mapPrismaError } from './utils/prismaErrors';
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 
 /**
+ * Punto de montaje de auth: lo usan el guard CSRF y el router. Una sola
+ * constante para que no puedan divergir (si divergen, la protección
+ * desaparece en silencio). Review SCRUM-25, O4.
+ */
+export const AUTH_BASE_PATH = '/api/auth';
+/** Endpoints de auth que usan la cookie refresh: fail-closed sin Origin/Referer (O1). */
+export const AUTH_COOKIE_PATHS = ['/refresh', '/logout'] as const;
+
+/**
  * Status 4xx que Express o body-parser adjuntan a sus propios errores (p. ej.
  * el router marca con 400 el URIError de un parámetro con percent-encoding
  * inválido, como `/api/teams/%E0%A4%A`; body-parser usa 413/415). Sin este
@@ -121,7 +130,7 @@ export function createApp(options: AppOptions = {}): express.Express {
   // endpoints de auth que la usan validan Origin/Referer contra la allowlist
   // CORS. Va ANTES de express.json/cookieParser (y del rate limit del router):
   // un request rechazado no parsea body, no lee cookies ni toca la DB.
-  app.use('/api/auth', requireAllowedOrigin(corsOrigins));
+  app.use(AUTH_BASE_PATH, requireAllowedOrigin(corsOrigins, { strictPaths: AUTH_COOKIE_PATHS }));
 
   app.use(express.json());
   app.use(cookieParser());
@@ -131,7 +140,7 @@ export function createApp(options: AppOptions = {}): express.Express {
   });
 
   app.use(
-    '/api/auth',
+    AUTH_BASE_PATH,
     authRouter({
       jwtSecret: options.jwtSecret ?? '',
       cookieSecure: options.cookieSecure ?? false,
