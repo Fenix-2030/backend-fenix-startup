@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { TX_OPTIONS } from '../../config/transactions';
+import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
   findTeamBySide,
@@ -65,6 +67,10 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
  *   re-chequean DENTRO del `updateMany` de accept/reject; la membresía de
  *   capitán se bloquea (FOR UPDATE vía UPDATE no-op) en create y en
  *   accept/reject para que una degradación concurrente no se cuele.
+ * - SCRUM-43: create y accept/reject toman `FOR SHARE` sobre las filas de
+ *   AMBOS equipos al abrir la transacción (archivar toma `FOR UPDATE`), y
+ *   re-chequean `archived` bajo ese lock: un archivado concurrente queda
+ *   serializado antes o después, nunca en el medio (ver src/utils/dbLocks.ts).
  * - MVP SIN validación de solapamiento de horarios (SCRUM-24).
  */
 export class MatchesService {
@@ -104,11 +110,27 @@ export class MatchesService {
     }
 
     const match = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      // SCRUM-43: equipos bloqueados (FOR SHARE) y `archived` re-chequeado:
+      // un archivado concurrente se serializa antes (→ 404) o después (y
+      // entonces cancela esta propuesta, que ya ve commiteada).
+      const lockedTeams = await lockTeamsShared(tx, [input.proposerTeamId, input.rivalTeamId]);
+      const activeTeams = lockedTeams.filter((team) => !team.archived).length;
+      if (activeTeams !== 2) {
+        throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+      }
       // Re-verificación BAJO LOCK: si la capitanía cambió desde la lectura de
       // arriba → 403; si sigue, la fila queda bloqueada hasta el COMMIT y una
       // degradación concurrente espera (se serializa DESPUÉS de la propuesta).
       if (!(await lockCaptainMembership(tx, input.proposerTeamId, userId))) {
         throw new ApiError(403, NOT_PROPOSER_CAPTAIN_MESSAGE);
+      }
+      // SCRUM-43: autopropuesta re-chequeada bajo lock de mi membresía en el
+      // rival (si existe): una transferencia que me haga capitán del rival
+      // espera, o ya commiteada se lee acá.
+      const lockedRivalMembership = await lockMembershipShared(tx, input.rivalTeamId, userId);
+      if (lockedRivalMembership?.role === 'capitan') {
+        throw new ApiError(400, MATCH_INVALID_MESSAGE, [{ field: 'rivalTeamId', message: SELF_PROPOSAL_MESSAGE }]);
       }
       const created = await tx.match.create({
         data: {
@@ -127,7 +149,7 @@ export class MatchesService {
         data: { matchId: created.id, teamId: input.rivalTeamId, side: 'rival' },
       });
       return created;
-    });
+    }, TX_OPTIONS);
     return this.getDetail(userId, match.id);
   }
 
@@ -174,6 +196,8 @@ export class MatchesService {
    * Pre-chequeos (respuestas claras): 404 (no existe / no participo) → 409
    * legado (sin side rival) → 403 (owner, o no soy capitán del rival).
    * Escritura en UNA interactive transaction:
+   *   0. (SCRUM-43) FOR SHARE sobre las filas de ambos equipos; si alguno ya
+   *      está archivado → no se escribe (409 al releer).
    *   1. UPDATE no-op de mi membresía de capitán del rival (lock de fila): si
    *      ya no soy capitán → count 0; si lo soy, una degradación concurrente
    *      queda bloqueada hasta el COMMIT.
@@ -196,6 +220,14 @@ export class MatchesService {
       throw new ApiError(403, NOT_RIVAL_CAPTAIN_MESSAGE);
     }
     const detail = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      // SCRUM-43: FOR SHARE sobre ambos equipos ANTES de escribir. Un archivado
+      // en curso (FOR UPDATE) termina primero y esta transición ve el partido
+      // ya cancelado; uno posterior espera a este COMMIT y ve el confirmado.
+      const lockedTeams = await lockTeamsShared(tx, (match.teams ?? []).map((t) => t.teamId));
+      if (lockedTeams.some((team) => team.archived)) {
+        return null;
+      }
       if (!(await lockCaptainMembership(tx, rival.teamId, userId))) {
         return null;
       }
@@ -215,7 +247,7 @@ export class MatchesService {
         return null;
       }
       return this.getDetail(userId, matchId, tx);
-    });
+    }, TX_OPTIONS);
     if (detail) {
       return detail;
     }

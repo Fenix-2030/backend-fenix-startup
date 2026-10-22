@@ -84,7 +84,8 @@ export function teamsRouter(options: TeamsRouterOptions): Router {
     res.status(200).json({ status: 'success', data: detail });
   }));
 
-  // 5. DELETE /teams/:teamId — archivar (soft-delete, solo capitán) → 204
+  // 5. DELETE /teams/:teamId — archivar (soft-delete, solo capitán) → 204. SCRUM-43: cancela sus
+  //    partidos propuestos; 409 si tiene un confirmado futuro; 503 si la transacción expira.
   router.delete('/:teamId', asyncHandler(async (req: Request, res: Response) => {
     const teamId = parseTeamId(req.params.teamId);
     await service.archive(authenticatedUserId(req), teamId);

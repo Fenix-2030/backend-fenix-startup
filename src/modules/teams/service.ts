@@ -1,4 +1,6 @@
 import { prisma } from '../../config/prisma';
+import { TX_OPTIONS } from '../../config/transactions';
+import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
   toMemberView,
@@ -24,6 +26,8 @@ export const CAPTAIN_ONLY_BY_TRANSFER_MESSAGE =
   'La capitanía solo cambia por transferencia: promové a otro miembro a capitán';
 export const CANNOT_REMOVE_CAPTAIN_MESSAGE =
   'No se puede quitar al capitán del equipo; recargá e intentá de nuevo';
+export const TEAM_HAS_UPCOMING_MATCHES_MESSAGE =
+  'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
 /** Nombre del índice único parcial (migración 20261022090000_unique_team_captain). */
 const CAPTAIN_INDEX_NAME = 'team_members_one_captain_per_team';
 
@@ -46,6 +50,7 @@ export class TeamsService {
   /** Crea el equipo y al creador como capitán en UNA transacción. */
   async create(input: CreateTeamInput, userId: string): Promise<TeamDetailView> {
     const team = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       const created = await tx.team.create({
         data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl },
       });
@@ -53,7 +58,7 @@ export class TeamsService {
         data: { teamId: created.id, userId, role: 'capitan' },
       });
       return created;
-    });
+    }, TX_OPTIONS);
     return this.getDetail(userId, team.id);
   }
 
@@ -102,10 +107,45 @@ export class TeamsService {
     return this.getDetail(userId, teamId);
   }
 
-  /** SOFT-DELETE: marca archived=true; la fila y las membresías se conservan. */
+  /**
+   * SOFT-DELETE (SCRUM-15) + efecto sobre partidos (SCRUM-43). En UNA
+   * interactive transaction y en este orden (ver orden global en dbLocks):
+   *   1. `FOR UPDATE` sobre la fila del equipo: espera a cualquier
+   *      accept/reject/propuesta en curso que lo involucre (toman `FOR SHARE`)
+   *      y bloquea a las que lleguen después hasta el COMMIT. Archivado (o
+   *      inexistente) bajo lock → 404, como el pre-chequeo.
+   *   2. Lock de mi membresía de capitán (403 si una transferencia me degradó).
+   *   3. Partido `confirmado` con `startAt > ahora` en cualquier lado → 409 y
+   *      NO cambia nada (rollback). Bajo el lock del paso 1 ningún partido del
+   *      equipo puede pasar a confirmado en paralelo.
+   *   4. Todos sus partidos `propuesto` (enviados o recibidos, cualquier
+   *      fecha) → `cancelado` (locks en orden de id + `updateMany`
+   *      condicionado a `status='propuesto'`).
+   *   5. `archived = true`.
+   * Confirmados pasados y terminales (rechazado/cancelado) no se tocan.
+   */
   async archive(userId: string, teamId: string): Promise<void> {
     await this.requireCaptain(userId, teamId);
-    await prisma.team.update({ where: { id: teamId }, data: { archived: true } });
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const team = await lockTeamForUpdate(tx, teamId);
+      if (!team || team.archived) {
+        throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+      }
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const upcomingConfirmed = await tx.match.count({
+        where: { status: 'confirmado', startAt: { gt: new Date() }, teams: { some: { teamId } } },
+      });
+      if (upcomingConfirmed > 0) {
+        throw new ApiError(409, TEAM_HAS_UPCOMING_MATCHES_MESSAGE);
+      }
+      await lockPendingMatchesOfTeam(tx, teamId);
+      await tx.match.updateMany({
+        where: { status: 'propuesto', teams: { some: { teamId } } },
+        data: { status: 'cancelado' },
+      });
+      await tx.team.update({ where: { id: teamId }, data: { archived: true } });
+    }, TX_OPTIONS);
   }
 
   /** Agrega como jugador a un usuario YA registrado (resuelto por email). */
@@ -170,6 +210,7 @@ export class TeamsService {
     }
     try {
       await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
         const demoted = await tx.teamMember.updateMany({
           where: { teamId, userId, role: 'capitan' },
           data: { role: 'jugador' },
@@ -189,7 +230,7 @@ export class TeamsService {
             ? new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE)
             : new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
         }
-      });
+      }, TX_OPTIONS);
     } catch (err) {
       if (isCaptainIndexViolation(err)) {
         throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
@@ -212,6 +253,7 @@ export class TeamsService {
       throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
     }
     await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
       await this.lockCaptainMembership(tx, teamId, userId);
       const removed = await tx.teamMember.deleteMany({
         where: { teamId, userId: targetUserId, role: 'jugador' },
@@ -226,7 +268,7 @@ export class TeamsService {
         throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
       }
       throw new ApiError(409, CANNOT_REMOVE_CAPTAIN_MESSAGE);
-    });
+    }, TX_OPTIONS);
   }
 
   /**
