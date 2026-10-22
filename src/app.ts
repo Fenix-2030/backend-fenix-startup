@@ -1,6 +1,7 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
+import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import { authRouter } from './modules/auth/routes';
 import { matchesRouter } from './modules/matches/routes';
 import { teamsRouter } from './modules/teams/routes';
@@ -107,13 +108,21 @@ export interface AppOptions {
  */
 export function createApp(options: AppOptions = {}): express.Express {
   const app = express();
+  const corsOrigins = options.corsOrigins ?? [DEFAULT_CORS_ORIGIN];
 
   app.use(
     cors({
-      origin: options.corsOrigins ?? [DEFAULT_CORS_ORIGIN],
+      origin: corsOrigins,
       credentials: true,
     }),
   );
+
+  // SCRUM-25: la cookie refresh viaja con SameSite=None en prod, así que los
+  // endpoints de auth que la usan validan Origin/Referer contra la allowlist
+  // CORS. Va ANTES de express.json/cookieParser (y del rate limit del router):
+  // un request rechazado no parsea body, no lee cookies ni toca la DB.
+  app.use('/api/auth', requireAllowedOrigin(corsOrigins));
+
   app.use(express.json());
   app.use(cookieParser());
 
