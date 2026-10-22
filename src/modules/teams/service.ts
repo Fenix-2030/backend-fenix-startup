@@ -20,6 +20,14 @@ const ALREADY_MEMBER_MESSAGE = 'El usuario ya es miembro del equipo';
 const CAPTAIN_SELF_MESSAGE = 'Transferí la capitanía o eliminá el equipo';
 export const CAPTAIN_TRANSFER_CONFLICT_MESSAGE =
   'Otra transferencia de capitanía está en curso; recargá e intentá de nuevo';
+export const CAPTAIN_ONLY_BY_TRANSFER_MESSAGE =
+  'La capitanía solo cambia por transferencia: promové a otro miembro a capitán';
+export const CANNOT_REMOVE_CAPTAIN_MESSAGE =
+  'No se puede quitar al capitán del equipo; recargá e intentá de nuevo';
+/** Nombre del índice único parcial (migración 20261022090000_unique_team_captain). */
+const CAPTAIN_INDEX_NAME = 'team_members_one_captain_per_team';
+
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
 /**
  * Servicio de equipos y membresías (SCRUM-15). Reglas de autorización:
@@ -30,7 +38,9 @@ export const CAPTAIN_TRANSFER_CONFLICT_MESSAGE =
  * - Invariante "exactamente 1 capitán" garantizado en transacción y, desde
  *   SCRUM-31, respaldado en DB por el índice único parcial
  *   `team_members_one_captain_per_team` (violación P2002 → 409).
- * - Carreras (SCRUM-31): P2025 de un miembro borrado concurrentemente → 404.
+ * - Carreras (SCRUM-31): las mutaciones de membresía bloquean la fila del
+ *   capitán solicitante y escriben condicionadas al rol; si no afectan filas
+ *   se relee para responder 404/409/403 (nunca 500 ni 0 capitanes).
  */
 export class TeamsService {
   /** Crea el equipo y al creador como capitán en UNA transacción. */
@@ -123,15 +133,17 @@ export class TeamsService {
   }
 
   /**
-   * Cambia el rol de un miembro. Transferencia de capitanía (SCRUM-31), en UNA
-   * transacción y en este orden (el índice único parcial no admite 2 capitanes
-   * ni siquiera transitoriamente):
-   *   1. degradar al capitán actual (el que pide la transferencia) a `jugador`,
-   *      exigiendo que SIGA siendo capitán (count=1); si una transferencia
-   *      concurrente ya lo degradó → 409;
-   *   2. promover al destino. Si otra transferencia concurrente ya promovió a
-   *      otro miembro, el índice lanza P2002 → 409.
-   * P2025 (destino borrado concurrentemente) → 404.
+   * Cambia el rol de un miembro (SCRUM-31). La capitanía SOLO cambia por
+   * transferencia (promover a otro a `capitan`):
+   * - `jugador` sobre el capitán → 409 (sobre sí mismo, mensaje histórico);
+   *   sobre un jugador → idempotente, sin escritura.
+   * - Transferencia, en UNA transacción y en este orden (el índice único
+   *   parcial no admite 2 capitanes ni transitoriamente):
+   *   1. degradar al solicitante exigiendo que SIGA siendo capitán (bloquea su
+   *      fila; si una transferencia concurrente ya lo degradó, count=0 → 409);
+   *   2. promover al destino exigiendo que siga siendo `jugador`; count=0 →
+   *      se relee: 404 si ya no es miembro, 409 si no.
+   *   P2002 del índice de capitán (otro capitán promovido en carrera) → 409.
    */
   async changeRole(
     userId: string,
@@ -149,59 +161,87 @@ export class TeamsService {
     if (target.role === role) {
       return this.getDetail(userId, teamId); // idempotente
     }
-    if (role === 'jugador' && targetUserId === userId) {
-      throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
+    if (role === 'jugador') {
+      // El destino es capitán: degradarlo dejaría al equipo sin capitán.
+      throw new ApiError(
+        409,
+        targetUserId === userId ? CAPTAIN_SELF_MESSAGE : CAPTAIN_ONLY_BY_TRANSFER_MESSAGE,
+      );
     }
     try {
       await prisma.$transaction(async (tx) => {
-        if (role === 'capitan') {
-          const demoted = await tx.teamMember.updateMany({
-            where: { teamId, userId, role: 'capitan' },
-            data: { role: 'jugador' },
-          });
-          if (demoted.count !== 1) {
-            throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
-          }
-        }
-        await tx.teamMember.update({
-          where: { teamId_userId: { teamId, userId: targetUserId } },
-          data: { role },
+        const demoted = await tx.teamMember.updateMany({
+          where: { teamId, userId, role: 'capitan' },
+          data: { role: 'jugador' },
         });
+        if (demoted.count !== 1) {
+          throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
+        }
+        const promoted = await tx.teamMember.updateMany({
+          where: { teamId, userId: targetUserId, role: 'jugador' },
+          data: { role: 'capitan' },
+        });
+        if (promoted.count !== 1) {
+          const current = await tx.teamMember.findUnique({
+            where: { teamId_userId: { teamId, userId: targetUserId } },
+          });
+          throw current
+            ? new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE)
+            : new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+        }
       });
     } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      if (isCaptainIndexViolation(err)) {
         throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
-      }
-      if (isRecordNotFoundError(err)) {
-        throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
       }
       throw err;
     }
     return this.getDetail(userId, teamId);
   }
 
-  /** Quita a cualquier jugador; el capitán no puede quitarse a sí mismo. */
+  /**
+   * Quita a un jugador (SCRUM-31). En UNA transacción: bloquea la fila del
+   * solicitante exigiendo que siga siendo capitán (cierra la autorización
+   * desactualizada y serializa contra transferencias) y borra al destino solo
+   * si es `jugador`. Si no borró nada se relee: 404 si ya no es miembro
+   * (doble remove), 409 si ahora es capitán.
+   */
   async removeMember(userId: string, teamId: string, targetUserId: string): Promise<void> {
     await this.requireCaptain(userId, teamId);
     if (targetUserId === userId) {
       throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
     }
-    const target = await prisma.teamMember.findUnique({
-      where: { teamId_userId: { teamId, userId: targetUserId } },
-    });
-    if (!target) {
-      throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
-    }
-    try {
-      await prisma.teamMember.delete({
+    await prisma.$transaction(async (tx) => {
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const removed = await tx.teamMember.deleteMany({
+        where: { teamId, userId: targetUserId, role: 'jugador' },
+      });
+      if (removed.count === 1) {
+        return;
+      }
+      const current = await tx.teamMember.findUnique({
         where: { teamId_userId: { teamId, userId: targetUserId } },
       });
-    } catch (err) {
-      // SCRUM-31: doble remove concurrente — el otro request ya lo borró.
-      if (isRecordNotFoundError(err)) {
+      if (!current) {
         throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
       }
-      throw err;
+      throw new ApiError(409, CANNOT_REMOVE_CAPTAIN_MESSAGE);
+    });
+  }
+
+  /**
+   * UPDATE no-op (`capitan`→`capitan`) sobre la fila del solicitante: toma el
+   * lock de fila y verifica, ya serializado, que siga siendo capitán (403 si
+   * una transferencia concurrente lo degradó). Mismo patrón que el
+   * `lockCaptainMembership` de matches (PR #6), duplicado a propósito.
+   */
+  private async lockCaptainMembership(tx: Tx, teamId: string, userId: string): Promise<void> {
+    const locked = await tx.teamMember.updateMany({
+      where: { teamId, userId, role: 'capitan' },
+      data: { role: 'capitan' },
+    });
+    if (locked.count !== 1) {
+      throw new ApiError(403, NOT_CAPTAIN_MESSAGE);
     }
   }
 
@@ -244,6 +284,18 @@ function isUniqueConstraintError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
 }
 
-function isRecordNotFoundError(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2025';
+/**
+ * P2002 producido por el índice único parcial de capitán. Prisma 6 reporta
+ * `meta.target = ["teamId"]` (verificado contra PG17); se acepta también el
+ * nombre del índice por si una versión futura lo reporta así.
+ */
+function isCaptainIndexViolation(err: unknown): boolean {
+  if (!isUniqueConstraintError(err)) {
+    return false;
+  }
+  const target = (err as { meta?: { target?: unknown } }).meta?.target;
+  if (Array.isArray(target)) {
+    return target.length === 1 && target[0] === 'teamId';
+  }
+  return typeof target === 'string' && target.includes(CAPTAIN_INDEX_NAME);
 }

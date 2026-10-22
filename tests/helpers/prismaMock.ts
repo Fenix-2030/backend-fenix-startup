@@ -105,6 +105,18 @@ function recordNotFoundError(): Error {
   return error;
 }
 
+/** Filtro de updateMany/deleteMany de TeamMember (teamId + userId/role opcionales). */
+function memberMatches(
+  member: StoredTeamMember,
+  where: { teamId: string; userId?: string; role?: string },
+): boolean {
+  return (
+    member.teamId === where.teamId &&
+    (where.userId === undefined || member.userId === where.userId) &&
+    (where.role === undefined || member.role === where.role)
+  );
+}
+
 interface MockClient {
   user: {
     create(args: { data: { email: string; passwordHash: string; nombre: string } }): Promise<StoredUser>;
@@ -134,12 +146,15 @@ interface MockClient {
       data: { role?: string };
     }): Promise<StoredTeamMember>;
     updateMany(args: {
-      where: { teamId: string; role?: string };
+      where: { teamId: string; userId?: string; role?: string };
       data: { role?: string };
     }): Promise<{ count: number }>;
     delete(args: {
       where: { teamId_userId: { teamId: string; userId: string } };
     }): Promise<StoredTeamMember>;
+    deleteMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+    }): Promise<{ count: number }>;
     count(args: { where: { teamId: string } }): Promise<number>;
   };
   venue: {
@@ -444,14 +459,12 @@ const prisma: MockClient = {
       return { ...member };
     },
     async updateMany(args: {
-      where: { teamId: string; role?: string };
+      where: { teamId: string; userId?: string; role?: string };
       data: { role?: string };
     }): Promise<{ count: number }> {
       let count = 0;
       for (const member of teamMembersById.values()) {
-        const teamMatches = member.teamId === args.where.teamId;
-        const roleMatches = args.where.role === undefined || member.role === args.where.role;
-        if (teamMatches && roleMatches) {
+        if (memberMatches(member, args.where)) {
           if (args.data.role !== undefined) {
             member.role = args.data.role;
           }
@@ -470,6 +483,18 @@ const prisma: MockClient = {
       }
       teamMembersById.delete(member.id);
       return { ...member };
+    },
+    async deleteMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+    }): Promise<{ count: number }> {
+      let count = 0;
+      for (const member of [...teamMembersById.values()]) {
+        if (memberMatches(member, args.where)) {
+          teamMembersById.delete(member.id);
+          count += 1;
+        }
+      }
+      return { count };
     },
     async count(args: { where: { teamId: string } }): Promise<number> {
       let count = 0;
