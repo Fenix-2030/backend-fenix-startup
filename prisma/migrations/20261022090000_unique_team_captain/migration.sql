@@ -13,8 +13,31 @@
 --   SELECT "teamId", COUNT(*) AS capitanes
 --     FROM "TeamMember" WHERE "role" = 'capitan'
 --    GROUP BY "teamId" HAVING COUNT(*) > 1;
--- Si devuelve filas, corregir a mano (degradar a 'jugador' a todos menos uno,
--- p. ej. conservando el de "joinedAt" más antiguo) y recién después deployar.
+-- Corrección (conserva como capitán al de "joinedAt" más antiguo; desempata por id):
+--   UPDATE "TeamMember" tm SET "role" = 'jugador'
+--     FROM (SELECT "id", ROW_NUMBER() OVER (PARTITION BY "teamId"
+--                  ORDER BY "joinedAt", "id") AS rn
+--             FROM "TeamMember" WHERE "role" = 'capitan') c
+--    WHERE tm."id" = c."id" AND c.rn > 1;
+-- Control complementario (el índice NO lo impide): equipos sin capitán.
+--   SELECT t."id", t."name" FROM "Team" t
+--    WHERE NOT EXISTS (SELECT 1 FROM "TeamMember" m
+--                       WHERE m."teamId" = t."id" AND m."role" = 'capitan');
+-- (se corrigen promoviendo a mano a un miembro, p. ej. el de "joinedAt" más antiguo).
+--
+-- LOCK: CREATE UNIQUE INDEX sin CONCURRENTLY toma un lock SHARE sobre
+-- "TeamMember" mientras construye el índice (bloquea INSERT/UPDATE/DELETE, no
+-- lecturas). Aceptable con el volumen actual (segundos o menos). Si la tabla
+-- crece mucho, crear el índice CONCURRENTLY a mano antes del deploy y marcar
+-- esta migración como aplicada (`npx prisma migrate resolve --applied …`).
+--
+-- RECUPERACIÓN si el deploy falla (p. ej. por duplicados): `migrate deploy`
+-- corta con P3018, deja la migración como fallida y los deploys siguientes
+-- cortan con P3009 (procedimiento ensayado contra PG17).
+-- Es una única sentencia: si falla no deja índice a medias, así que basta con:
+--   1. corregir los datos (UPDATE de arriba) y verificar con la query PRE-DEPLOY;
+--   2. npx prisma migrate resolve --rolled-back 20261022090000_unique_team_captain
+--   3. npx prisma migrate deploy
 --
 -- Prisma 6 NO modela índices parciales en schema.prisma: el índice vive solo en
 -- SQL (ver comentario en el modelo TeamMember). Verificado con Prisma 6.19.3:
