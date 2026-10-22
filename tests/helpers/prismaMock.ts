@@ -22,7 +22,7 @@ import { comunasCatalog } from './comunasCatalog';
  * se recargan en cada reset) y joins `userComuna`/`teamComuna` con PK
  * compuesta (P2002) y FK hacia comuna/usuario/equipo (P2003). Sus `where`
  * soportan SOLO lo que usan los servicios; cualquier otro filtro LANZA.
- * `$queryRaw` emula además el lock `users FOR UPDATE`.
+ * `$queryRaw` emula además el lock `users FOR NO KEY UPDATE`.
  * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
  * servicios validan todo ANTES de escribir; el rollback real se prueba en
  * tests/integration.
@@ -1091,7 +1091,7 @@ function emulateRawLock(query: RawQuery): unknown[] {
     const member = findMember(query.values[0] as string, query.values[1] as string);
     return member ? [{ role: member.role }] : [];
   }
-  if (/FROM "users" WHERE "id" = \$1 FOR UPDATE$/.test(sql)) {
+  if (/FROM "users" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
     rawLockLog.push('user:update');
     const user = usersById.get(query.values[0] as string);
     return user ? [{ id: user.id }] : [];

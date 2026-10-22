@@ -91,15 +91,18 @@ export async function lockPendingMatchesOfTeam(tx: Tx, teamId: string): Promise<
 }
 
 /**
- * Lock exclusivo (FOR UPDATE) de la fila del usuario; `null` si no existe
+ * Lock de la fila del usuario (FOR NO KEY UPDATE); `null` si no existe
  * (SCRUM-45). Serializa dos reemplazos concurrentes de sus comunas
  * (`PUT /users/me/comunas`): sin él, en READ COMMITTED dos `deleteMany` +
  * `createMany` cruzados podían dejar la UNIÓN de ambos sets (> 5 comunas).
- * Independiente del orden global de arriba: esa transacción no toma otros locks.
+ * NO KEY UPDATE (y no FOR UPDATE) para no bloquear los INSERT con FK hacia
+ * `users` (toman FOR KEY SHARE): crear equipo, addMember, venues, matches.
+ * Queda FUERA del orden global Team → TeamMember → matches; es seguro porque
+ * la transacción del PUT no toma ningún otro lock después de éste.
  */
 export async function lockUserForUpdate(tx: Tx, userId: string): Promise<{ id: string } | null> {
   const rows = await tx.$queryRaw<{ id: string }[]>(
-    Prisma.sql`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`,
+    Prisma.sql`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR NO KEY UPDATE`,
   );
   return rows[0] ?? null;
 }

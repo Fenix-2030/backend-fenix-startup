@@ -9,6 +9,8 @@
 --   DROP TABLE IF EXISTS "team_comunas";
 --   DROP TABLE IF EXISTS "user_comunas";
 --   DROP TABLE IF EXISTS "comunas";
+--   y luego des-registrar la migración para que `migrate deploy` la vuelva a
+--   aplicar: npx prisma migrate resolve --rolled-back 20261023090000_add_comunas
 -- El DOWN pierde las comunas elegidas por usuarios y equipos (no hay otra copia).
 --
 -- SEED: el catálogo (52 comunas de la RM: 32 de la provincia de Santiago + 3
