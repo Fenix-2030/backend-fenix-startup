@@ -35,13 +35,15 @@ describeIntegration('Endurecimiento de partidos (SCRUM-42, Postgres real)', () =
 
   /** Restaura B: R capitán, J jugador, sin archivar. */
   async function restoreRivalTeam(): Promise<void> {
+    // Primero degradar a cualquier capitán de B y después promover a R: el índice único
+    // parcial de SCRUM-31 (un capitán por equipo) no admite dos capitanes ni por un instante.
+    await prisma.teamMember.updateMany({
+      where: { teamId: world.rivalTeamId, role: 'capitan', NOT: { userId: world.rivalCaptain.id } },
+      data: { role: 'jugador' },
+    });
     await prisma.teamMember.updateMany({
       where: { teamId: world.rivalTeamId, userId: world.rivalCaptain.id },
       data: { role: 'capitan' },
-    });
-    await prisma.teamMember.updateMany({
-      where: { teamId: world.rivalTeamId, userId: world.rivalPlayer.id },
-      data: { role: 'jugador' },
     });
     await prisma.team.update({ where: { id: world.rivalTeamId }, data: { archived: false } });
   }
@@ -54,11 +56,12 @@ describeIntegration('Endurecimiento de partidos (SCRUM-42, Postgres real)', () =
     await restoreRivalTeam();
     const matchId = await insertMatch(world);
     // U (owner, capitán de A) pasa a ser el capitán de B.
-    await prisma.teamMember.create({ data: { teamId: world.rivalTeamId, userId: world.proposer.id, role: 'capitan' } });
+    // Degradar a R antes de crear a U como capitán (índice único de capitán, SCRUM-31).
     await prisma.teamMember.updateMany({
       where: { teamId: world.rivalTeamId, userId: world.rivalCaptain.id },
       data: { role: 'jugador' },
     });
+    await prisma.teamMember.create({ data: { teamId: world.rivalTeamId, userId: world.proposer.id, role: 'capitan' } });
     try {
       for (const action of ['accept', 'reject']) {
         const res = await request(app)

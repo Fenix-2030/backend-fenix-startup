@@ -596,10 +596,6 @@ const prisma: MockClient = {
       let count = 0;
       for (const member of teamMembersById.values()) {
         if (memberMatches(member, args.where)) {
-        const teamMatches = member.teamId === args.where.teamId;
-        const userMatches = args.where.userId === undefined || member.userId === args.where.userId;
-        const roleMatches = args.where.role === undefined || member.role === args.where.role;
-        if (teamMatches && userMatches && roleMatches) {
           if (args.data.role !== undefined) {
             member.role = args.data.role;
           }
