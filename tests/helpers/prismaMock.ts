@@ -1,4 +1,5 @@
 import { SET_LOCK_TIMEOUT_SQL } from '../../src/utils/dbLocks';
+import { comunasCatalog } from './comunasCatalog';
 
 /**
  * Mock del singleton de PrismaClient (src/config/prisma) para tests sin
@@ -17,6 +18,14 @@ import { SET_LOCK_TIMEOUT_SQL } from '../../src/utils/dbLocks';
  * UPDATE) devolviendo las filas que leería Postgres; cualquier otra SQL lanza.
  * Cada llamada queda registrada en `__rawLockLog()` para verificar el orden.
  * `$transaction(fn, options)` registra las opciones en `__transactionOptions()`.
+ * SCRUM-45: catálogo `comuna` (las 52 filas parseadas del migration.sql real,
+ * se recargan en cada reset) y joins `userComuna`/`teamComuna` con PK
+ * compuesta (P2002) y FK hacia comuna/usuario/equipo (P2003). Sus `where`
+ * soportan SOLO lo que usan los servicios; cualquier otro filtro LANZA.
+ * `$queryRaw` emula además el lock `users FOR NO KEY UPDATE`.
+ * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
+ * servicios validan todo ANTES de escribir; el rollback real se prueba en
+ * tests/integration.
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
 export interface StoredUser {
@@ -78,6 +87,22 @@ export interface StoredMatchTeam {
   side: string | null;
 }
 
+export interface StoredComuna {
+  id: string;
+  nombre: string;
+  region: string;
+}
+
+export interface StoredUserComuna {
+  userId: string;
+  comunaId: string;
+}
+
+export interface StoredTeamComuna {
+  teamId: string;
+  comunaId: string;
+}
+
 const usersByEmail = new Map<string, StoredUser>();
 const usersById = new Map<string, StoredUser>();
 const teamsById = new Map<string, StoredTeam>();
@@ -85,6 +110,9 @@ const teamMembersById = new Map<string, StoredTeamMember>();
 const venuesById = new Map<string, StoredVenue>();
 const matchesById = new Map<string, StoredMatch>();
 const matchTeamsById = new Map<string, StoredMatchTeam>();
+const comunasById = new Map<string, StoredComuna>();
+const userComunasByKey = new Map<string, StoredUserComuna>();
+const teamComunasByKey = new Map<string, StoredTeamComuna>();
 let idCounter = 0;
 let teamCounter = 0;
 let memberCounter = 0;
@@ -109,6 +137,14 @@ function uniqueConstraintError(fields: string): Error {
     code?: string;
   };
   error.code = 'P2002';
+  return error;
+}
+
+function foreignKeyError(field: string): Error {
+  const error = new Error(`Foreign key constraint violated on the field: \`${field}\``) as Error & {
+    code?: string;
+  };
+  error.code = 'P2003';
   return error;
 }
 
@@ -225,6 +261,25 @@ interface MockClient {
   matchTeam: {
     create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam>;
     deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
+  };
+  comuna: {
+    findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]>;
+  };
+  userComuna: {
+    findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredUserComuna & { comuna?: StoredComuna | null })[]>;
+    createMany(args: { data: StoredUserComuna[] }): Promise<{ count: number }>;
+    deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
+  };
+  teamComuna: {
+    findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredTeamComuna & { comuna?: StoredComuna | null })[]>;
+    createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }>;
+    deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
   };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
@@ -471,6 +526,93 @@ function attachMatchIncludes(
   }
   return out;
 }
+
+/**
+ * `where` de los joins de comunas (SCRUM-45): SOLO `{ [owner]: valor | { in } }`,
+ * que es lo que usan los servicios. Sin where, otra clave o where vacío → lanza.
+ */
+function comunaLinkFilter<T>(
+  where: Record<string, unknown> | undefined,
+  owner: keyof T & string,
+  model: string,
+): (link: T) => boolean {
+  const keys = Object.keys(where ?? {});
+  if (keys.length !== 1 || keys[0] !== owner) {
+    throw new Error(`prismaMock: ${model} where no soportado: ${JSON.stringify(where)}`);
+  }
+  const cond = (where as Record<string, unknown>)[owner];
+  return (link) => matchScalar(link[owner], cond);
+}
+
+function withComuna<T extends { comunaId: string }>(
+  link: T,
+  include: { comuna?: boolean } | undefined,
+): T & { comuna?: StoredComuna | null } {
+  const out: T & { comuna?: StoredComuna | null } = { ...link };
+  if (include?.comuna) {
+    const comuna = comunasById.get(link.comunaId);
+    out.comuna = comuna ? { ...comuna } : null;
+  }
+  return out;
+}
+
+/**
+ * createMany de un join de comunas: valida TODO el lote antes de escribir
+ * (PK compuesta → P2002; FK a comuna y al dueño → P2003), como el INSERT
+ * multi-fila de Postgres, que es atómico.
+ */
+function createComunaLinks<T extends { comunaId: string }>(
+  store: Map<string, T>,
+  data: T[],
+  ownerOf: (link: T) => string,
+  ownerExists: (id: string) => boolean,
+  ownerField: string,
+  model: string,
+): { count: number } {
+  const keys = new Set<string>();
+  for (const link of data) {
+    const key = `${ownerOf(link)}\u0000${link.comunaId}`;
+    if (store.has(key) || keys.has(key)) {
+      throw uniqueConstraintError(`${ownerField},comunaId`);
+    }
+    if (!comunasById.has(link.comunaId)) {
+      throw foreignKeyError(`${model}_comunaId_fkey (index)`);
+    }
+    if (!ownerExists(ownerOf(link))) {
+      throw foreignKeyError(`${model}_${ownerField}_fkey (index)`);
+    }
+    keys.add(key);
+  }
+  for (const link of data) {
+    store.set(`${ownerOf(link)}\u0000${link.comunaId}`, { ...link });
+  }
+  return { count: data.length };
+}
+
+function deleteComunaLinks<T>(
+  store: Map<string, T>,
+  where: Record<string, unknown>,
+  owner: keyof T & string,
+  model: string,
+): { count: number } {
+  const matches = comunaLinkFilter<T>(where, owner, model);
+  let count = 0;
+  for (const [key, link] of [...store.entries()]) {
+    if (matches(link)) {
+      store.delete(key);
+      count += 1;
+    }
+  }
+  return { count };
+}
+
+function loadComunasCatalog(): void {
+  comunasById.clear();
+  for (const comuna of comunasCatalog()) {
+    comunasById.set(comuna.id, { ...comuna, region: 'RM' });
+  }
+}
+loadComunasCatalog();
 
 const prisma: MockClient = {
   user: {
@@ -835,6 +977,75 @@ const prisma: MockClient = {
     },
   },
 
+  comuna: {
+    async findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]> {
+      const where = args?.where ?? {};
+      const unsupported = Object.keys(where).filter((key) => key !== 'id');
+      if (unsupported.length > 0) {
+        throw new Error(`prismaMock: comuna where no soportado: ${unsupported.join(',')}`);
+      }
+      return [...comunasById.values()]
+        .filter((comuna) => where.id === undefined || matchScalar(comuna.id, where.id))
+        .map((comuna) => ({ ...comuna }));
+    },
+  },
+
+  userComuna: {
+    async findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredUserComuna & { comuna?: StoredComuna | null })[]> {
+      const matches = comunaLinkFilter<StoredUserComuna>(args.where, 'userId', 'userComuna');
+      return [...userComunasByKey.values()].filter(matches).map((link) => withComuna(link, args.include));
+    },
+    async createMany(args: { data: StoredUserComuna[] }): Promise<{ count: number }> {
+      return createComunaLinks(
+        userComunasByKey,
+        args.data,
+        (link) => link.userId,
+        (id) => usersById.has(id),
+        'userId',
+        'user_comunas',
+      );
+    },
+    async deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }> {
+      return deleteComunaLinks(
+        userComunasByKey,
+        args.where,
+        'userId',
+        'userComuna',
+      );
+    },
+  },
+
+  teamComuna: {
+    async findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredTeamComuna & { comuna?: StoredComuna | null })[]> {
+      const matches = comunaLinkFilter<StoredTeamComuna>(args.where, 'teamId', 'teamComuna');
+      return [...teamComunasByKey.values()].filter(matches).map((link) => withComuna(link, args.include));
+    },
+    async createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }> {
+      return createComunaLinks(
+        teamComunasByKey,
+        args.data,
+        (link) => link.teamId,
+        (id) => teamsById.has(id),
+        'teamId',
+        'team_comunas',
+      );
+    },
+    async deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }> {
+      return deleteComunaLinks(
+        teamComunasByKey,
+        args.where,
+        'teamId',
+        'teamComuna',
+      );
+    },
+  },
+
   async $disconnect(): Promise<void> {},
 
   async $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T> {
@@ -880,6 +1091,11 @@ function emulateRawLock(query: RawQuery): unknown[] {
     const member = findMember(query.values[0] as string, query.values[1] as string);
     return member ? [{ role: member.role }] : [];
   }
+  if (/FROM "users" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    rawLockLog.push('user:update');
+    const user = usersById.get(query.values[0] as string);
+    return user ? [{ id: user.id }] : [];
+  }
   if (/FROM "matches" m JOIN "match_teams" mt .* FOR UPDATE OF m$/.test(sql)) {
     rawLockLog.push('matches:update');
     const teamId = query.values[0] as string;
@@ -901,6 +1117,9 @@ export function __resetMockPrisma(): void {
   venuesById.clear();
   matchesById.clear();
   matchTeamsById.clear();
+  userComunasByKey.clear();
+  teamComunasByKey.clear();
+  loadComunasCatalog();
   idCounter = 0;
   teamCounter = 0;
   memberCounter = 0;
@@ -967,6 +1186,28 @@ export function __storedMatchById(id: string): StoredMatch | undefined {
 
 export function __storedMatchTeams(): StoredMatchTeam[] {
   return [...matchTeamsById.values()];
+}
+
+export function __storedComunas(): StoredComuna[] {
+  return [...comunasById.values()].map((comuna) => ({ ...comuna }));
+}
+
+export function __storedUserComunas(): StoredUserComuna[] {
+  return [...userComunasByKey.values()].map((link) => ({ ...link }));
+}
+
+export function __storedTeamComunas(): StoredTeamComuna[] {
+  return [...teamComunasByKey.values()].map((link) => ({ ...link }));
+}
+
+/** Siembra comunas de un usuario directamente (con chequeo de PK/FK). */
+export async function __seedUserComunas(userId: string, comunaIds: string[]): Promise<void> {
+  await prisma.userComuna.createMany({ data: comunaIds.map((comunaId) => ({ userId, comunaId })) });
+}
+
+/** Siembra comunas de un equipo directamente (con chequeo de PK/FK). */
+export async function __seedTeamComunas(teamId: string, comunaIds: string[]): Promise<void> {
+  await prisma.teamComuna.createMany({ data: comunaIds.map((comunaId) => ({ teamId, comunaId })) });
 }
 
 /** Siembra un usuario registrado directamente en el store (sin bcrypt). */

@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
 import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
 import {
   toMemberView,
   toTeamDetail,
@@ -15,6 +16,8 @@ import {
 import type { CreateTeamInput, MemberRole, UpdateTeamInput } from './validation';
 
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+/** Mismo message que el 400 de validación de routes.ts (comuna inexistente en el catálogo). */
+const TEAM_INVALID_MESSAGE = 'Datos de equipo inválidos';
 const NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede realizar esta acción';
 const MEMBER_NOT_FOUND_MESSAGE = 'El usuario no es miembro del equipo';
 const EMAIL_NOT_REGISTERED_MESSAGE = 'No existe un usuario registrado con ese email';
@@ -47,16 +50,29 @@ type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
  *   se relee para responder 404/409/403 (nunca 500 ni 0 capitanes).
  */
 export class TeamsService {
-  /** Crea el equipo y al creador como capitán en UNA transacción. */
+  /**
+   * Crea el equipo, al creador como capitán y (SCRUM-45) las comunas del
+   * equipo en UNA transacción. Comunas: las de `comunaIds` si vinieron
+   * (resueltas contra el catálogo ANTES de escribir: 400 sin filas creadas);
+   * si no, una copia de las del creador (pueden ser 0).
+   */
   async create(input: CreateTeamInput, userId: string): Promise<TeamDetailView> {
     const team = await prisma.$transaction(async (tx) => {
       await setLockTimeout(tx);
+      const comunas = input.comunaIds
+        ? await resolveComunas(tx, input.comunaIds, TEAM_INVALID_MESSAGE)
+        : await userComunas(tx, userId);
       const created = await tx.team.create({
         data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl },
       });
       await tx.teamMember.create({
         data: { teamId: created.id, userId, role: 'capitan' },
       });
+      await replaceTeamComunas(
+        tx,
+        created.id,
+        comunas.map((comuna) => comuna.id),
+      );
       return created;
     }, TX_OPTIONS);
     return this.getDetail(userId, team.id);
@@ -82,10 +98,14 @@ export class TeamsService {
       rows.push({ team: membership.team, myRole: membership.role });
     }
     rows.sort((a, b) => b.team.createdAt.getTime() - a.team.createdAt.getTime());
+    const comunasByTeam = await teamsComunas(
+      prisma,
+      rows.map((row) => row.team.id),
+    );
     const teams: TeamSummaryView[] = [];
     for (const row of rows) {
       const memberCount = await prisma.teamMember.count({ where: { teamId: row.team.id } });
-      teams.push(toTeamSummary(row.team, memberCount, row.myRole));
+      teams.push(toTeamSummary(row.team, memberCount, row.myRole, comunasByTeam.get(row.team.id) ?? []));
     }
     return { teams };
   }
@@ -98,12 +118,41 @@ export class TeamsService {
       include: { user: { select: { id: true, email: true, nombre: true } } },
       orderBy: { joinedAt: 'asc' },
     });
-    return toTeamDetail(team, members);
+    const comunas = await teamsComunas(prisma, [teamId]);
+    return toTeamDetail(team, members, comunas.get(teamId) ?? []);
   }
 
+  /**
+   * Edita el equipo (solo capitán). Sin `comunaIds`: igual que antes
+   * (SCRUM-15). Con `comunaIds` (SCRUM-45): en UNA transacción y en el orden
+   * global de locks (dbLocks): `FOR UPDATE` del equipo (404 si se archivó en
+   * paralelo; serializa PATCHs concurrentes y contra archivar), lock de mi
+   * capitanía (403 si una transferencia me degradó), resolución de comunas
+   * (400 sin escribir nada), campos escalares + `updatedAt` y reemplazo de
+   * team_comunas.
+   */
   async update(userId: string, teamId: string, patch: UpdateTeamInput): Promise<TeamDetailView> {
     await this.requireCaptain(userId, teamId);
-    await prisma.team.update({ where: { id: teamId }, data: patch });
+    const { comunaIds, ...fields } = patch;
+    if (comunaIds === undefined) {
+      await prisma.team.update({ where: { id: teamId }, data: fields });
+      return this.getDetail(userId, teamId);
+    }
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const team = await lockTeamForUpdate(tx, teamId);
+      if (!team || team.archived) {
+        throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+      }
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const comunas = await resolveComunas(tx, comunaIds, TEAM_INVALID_MESSAGE);
+      await tx.team.update({ where: { id: teamId }, data: { ...fields, updatedAt: new Date() } });
+      await replaceTeamComunas(
+        tx,
+        teamId,
+        comunas.map((comuna) => comuna.id),
+      );
+    }, TX_OPTIONS);
     return this.getDetail(userId, teamId);
   }
 

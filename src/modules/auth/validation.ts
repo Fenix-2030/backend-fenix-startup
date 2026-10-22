@@ -1,9 +1,12 @@
 import type { FieldError } from '../../utils/httpError';
+import { validateOptionalComunaIds } from '../comunas/validation';
 
 export interface RegisterInput {
   email: string;
   password: string;
   nombre: string;
+  /** SCRUM-45: opcional; si viene, 1..5 ids sin repetir (existencia: en el servicio). */
+  comunaIds?: string[];
 }
 
 export interface LoginInput {
@@ -69,14 +72,21 @@ export function validateRegister(body: unknown): ValidationResult<RegisterInput>
   const email = validateEmail(record.email);
   const password = validatePassword(record.password);
   const nombre = validateNombre(record.nombre);
-  const errors = [...email.errors, ...password.errors, ...nombre.errors];
-  if (email.value === null || password.value === null || nombre.value === null) {
+  const comunaIds = validateOptionalComunaIds(record.comunaIds);
+  const errors = [...email.errors, ...password.errors, ...nombre.errors, ...comunaIds.errors];
+  if (
+    email.value === null ||
+    password.value === null ||
+    nombre.value === null ||
+    (comunaIds.present && comunaIds.value === null)
+  ) {
     return { errors, value: null };
   }
-  return {
-    errors: [],
-    value: { email: email.value, password: password.value, nombre: nombre.value },
-  };
+  const value: RegisterInput = { email: email.value, password: password.value, nombre: nombre.value };
+  if (comunaIds.value !== null) {
+    value.comunaIds = comunaIds.value;
+  }
+  return { errors: [], value };
 }
 
 export function validateLogin(body: unknown): ValidationResult<LoginInput> {

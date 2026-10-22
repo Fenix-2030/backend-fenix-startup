@@ -1,16 +1,27 @@
 import bcrypt from 'bcrypt';
 import { prisma } from '../../config/prisma';
+import { TX_OPTIONS } from '../../config/transactions';
+import { setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import type { ComunaView } from '../comunas/serialization';
+import { resolveComunas, userComunas } from '../comunas/service';
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from './jwt';
 
 const BCRYPT_COST = 12;
 
-/** Serialización REAL del User para las respuestas: passwordHash NUNCA sale. */
+/** Mensaje del 400 de register (también para una comuna inexistente en el catálogo). */
+export const REGISTER_INVALID_MESSAGE = 'Datos de registro inválidos';
+
+/**
+ * Serialización REAL del User para las respuestas: passwordHash NUNCA sale.
+ * SCRUM-45: suma `comunas: ComunaView[]` (ordenadas por nombre; puede ser []).
+ */
 export interface UserView {
   id: string;
   email: string;
   nombre: string;
   createdAt: string;
+  comunas: ComunaView[];
 }
 
 interface UserRecord {
@@ -26,12 +37,13 @@ export interface AuthResult {
   refreshToken: string;
 }
 
-export function serializeUser(user: UserRecord): UserView {
+export function serializeUser(user: UserRecord, comunas: ComunaView[]): UserView {
   return {
     id: user.id,
     email: user.email,
     nombre: user.nombre,
     createdAt: user.createdAt.toISOString(),
+    comunas,
   };
 }
 
@@ -62,24 +74,44 @@ export class AuthService {
     this.jwtSecret = deps.jwtSecret;
   }
 
+  /**
+   * Crea el usuario y (SCRUM-45) sus comunas, si vinieron, en UNA interactive
+   * transaction: primero se resuelven las comunas contra el catálogo (400 sin
+   * escribir nada si alguna no existe), después se crea el usuario y sus
+   * filas de user_comunas. El hash bcrypt se calcula ANTES, fuera de la
+   * transacción, para no retener una conexión durante ~250 ms.
+   */
   async register(input: {
     email: string;
     password: string;
     nombre: string;
+    comunaIds?: string[];
   }): Promise<AuthResult> {
     const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
-    let user: UserRecord;
+    let result: { user: UserRecord; comunas: ComunaView[] };
     try {
-      user = await prisma.user.create({
-        data: { email: input.email, passwordHash, nombre: input.nombre },
-      });
+      result = await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
+        const comunas = input.comunaIds
+          ? await resolveComunas(tx, input.comunaIds, REGISTER_INVALID_MESSAGE)
+          : [];
+        const user = await tx.user.create({
+          data: { email: input.email, passwordHash, nombre: input.nombre },
+        });
+        if (comunas.length > 0) {
+          await tx.userComuna.createMany({
+            data: comunas.map((comuna) => ({ userId: user.id, comunaId: comuna.id })),
+          });
+        }
+        return { user, comunas };
+      }, TX_OPTIONS);
     } catch (err) {
       if (isUniqueConstraintError(err)) {
         throw new ApiError(409, 'El email ya está registrado');
       }
       throw err;
     }
-    return { user: serializeUser(user), ...this.issueTokens(user) };
+    return { user: serializeUser(result.user, result.comunas), ...this.issueTokens(result.user) };
   }
 
   async login(input: { email: string; password: string }): Promise<AuthResult> {
@@ -92,7 +124,8 @@ export class AuthService {
     if (!passwordMatches) {
       throw new ApiError(401, 'Credenciales inválidas');
     }
-    return { user: serializeUser(user), ...this.issueTokens(user) };
+    const comunas = await userComunas(prisma, user.id);
+    return { user: serializeUser(user, comunas), ...this.issueTokens(user) };
   }
 
   /** Stateless: rota el refresh (emite uno nuevo) sin blacklist (tradeoff MVP). */

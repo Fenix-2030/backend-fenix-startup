@@ -2,7 +2,7 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { rateLimit } from 'express-rate-limit';
 import { ApiError } from '../../utils/httpError';
 import { clearRefreshCookie, REFRESH_COOKIE_NAME, setRefreshCookie } from './cookies';
-import { AuthService } from './service';
+import { AuthService, REGISTER_INVALID_MESSAGE } from './service';
 import { validateLogin, validateRegister } from './validation';
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -45,7 +45,7 @@ export function authRouter(options: AuthRouterOptions): Router {
   router.post('/register', registerLimiter, asyncHandler(async (req, res) => {
     const { errors, value } = validateRegister(req.body);
     if (value === null) {
-      throw new ApiError(400, 'Datos de registro inválidos', errors);
+      throw new ApiError(400, REGISTER_INVALID_MESSAGE, errors);
     }
     const { user, accessToken, refreshToken } = await service.register(value);
     setRefreshCookie(res, refreshToken, options.cookieSecure);

@@ -62,6 +62,7 @@ describe('GET /api/teams (SCRUM-15, AC-03)', () => {
       memberCount: 2,
       myRole: 'capitan',
       createdAt: '2026-10-20T11:00:00.000Z',
+      comunas: [], // SCRUM-45
     });
   });
 

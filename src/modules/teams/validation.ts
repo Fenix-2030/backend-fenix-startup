@@ -1,4 +1,5 @@
 import type { FieldError } from '../../utils/httpError';
+import { validateComunaIds, validateOptionalComunaIds } from '../comunas/validation';
 
 /**
  * Validación de inputs del módulo de equipos. Los enums de serialización son
@@ -21,12 +22,16 @@ export interface CreateTeamInput {
   name: string;
   sport: Sport;
   logoUrl: string | null;
+  /** SCRUM-45: opcional; si no viene se copian las comunas del creador. */
+  comunaIds?: string[];
 }
 
 export interface UpdateTeamInput {
   name?: string;
   sport?: Sport;
   logoUrl?: string | null;
+  /** SCRUM-45: reemplaza las comunas del equipo (solo capitán). */
+  comunaIds?: string[];
 }
 
 export interface AddMemberInput {
@@ -122,14 +127,21 @@ export function validateCreateTeam(body: unknown): ValidationResult<CreateTeamIn
   const name = validateName(record.name);
   const sport = validateSport(record.sport);
   const logoUrl = validateLogoUrl(record.logoUrl);
-  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors];
-  if (name.value === null || sport.value === null || logoUrl.value === undefined) {
+  const comunaIds = validateOptionalComunaIds(record.comunaIds);
+  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors, ...comunaIds.errors];
+  if (
+    name.value === null ||
+    sport.value === null ||
+    logoUrl.value === undefined ||
+    (comunaIds.present && comunaIds.value === null)
+  ) {
     return { errors, value: null };
   }
-  return {
-    errors: [],
-    value: { name: name.value, sport: sport.value, logoUrl: logoUrl.value ?? null },
-  };
+  const value: CreateTeamInput = { name: name.value, sport: sport.value, logoUrl: logoUrl.value ?? null };
+  if (comunaIds.value !== null) {
+    value.comunaIds = comunaIds.value;
+  }
+  return { errors: [], value };
 }
 
 export function validateUpdateTeam(body: unknown): ValidationResult<UpdateTeamInput> {
@@ -137,7 +149,8 @@ export function validateUpdateTeam(body: unknown): ValidationResult<UpdateTeamIn
   const hasName = 'name' in record;
   const hasSport = 'sport' in record;
   const hasLogoUrl = 'logoUrl' in record;
-  if (!hasName && !hasSport && !hasLogoUrl) {
+  const hasComunaIds = 'comunaIds' in record;
+  if (!hasName && !hasSport && !hasLogoUrl && !hasComunaIds) {
     return { errors: [{ field: 'body', message: EMPTY_UPDATE_ERROR }], value: null };
   }
   const name = hasName ? validateName(record.name) : { errors: [], value: null };
@@ -145,17 +158,23 @@ export function validateUpdateTeam(body: unknown): ValidationResult<UpdateTeamIn
   const logoUrl = hasLogoUrl
     ? validateLogoUrl(record.logoUrl)
     : { errors: [], value: null };
-  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors];
+  // `comunaIds` presente (aunque sea null) se valida: en PATCH no hay "copiar del capitán".
+  const comunaIds = hasComunaIds
+    ? validateComunaIds(record.comunaIds)
+    : { errors: [], value: null };
+  const errors = [...name.errors, ...sport.errors, ...logoUrl.errors, ...comunaIds.errors];
   const nameInvalid = hasName && name.value === null;
   const sportInvalid = hasSport && sport.value === null;
   const logoUrlInvalid = hasLogoUrl && logoUrl.value === undefined;
-  if (nameInvalid || sportInvalid || logoUrlInvalid) {
+  const comunaIdsInvalid = hasComunaIds && comunaIds.value === null;
+  if (nameInvalid || sportInvalid || logoUrlInvalid || comunaIdsInvalid) {
     return { errors, value: null };
   }
   const value: UpdateTeamInput = {};
   if (hasName) value.name = name.value ?? undefined;
   if (hasSport) value.sport = sport.value ?? undefined;
   if (hasLogoUrl) value.logoUrl = logoUrl.value ?? null;
+  if (comunaIds.value !== null) value.comunaIds = comunaIds.value;
   return { errors: [], value };
 }
 

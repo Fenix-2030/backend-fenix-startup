@@ -48,7 +48,8 @@ export async function resetDatabase(): Promise<void> {
     throw new Error(`[integration] ABORTADO: conectado a "${rows[0]?.db}", no a fenix_test`);
   }
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
+    // SCRUM-45: "comunas" es catálogo (lo carga la migración) y NO se trunca.
+    'TRUNCATE TABLE "user_comunas", "team_comunas", "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
   );
 }
 
