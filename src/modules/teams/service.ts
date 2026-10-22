@@ -18,6 +18,8 @@ const MEMBER_NOT_FOUND_MESSAGE = 'El usuario no es miembro del equipo';
 const EMAIL_NOT_REGISTERED_MESSAGE = 'No existe un usuario registrado con ese email';
 const ALREADY_MEMBER_MESSAGE = 'El usuario ya es miembro del equipo';
 const CAPTAIN_SELF_MESSAGE = 'Transferí la capitanía o eliminá el equipo';
+export const CAPTAIN_TRANSFER_CONFLICT_MESSAGE =
+  'Otra transferencia de capitanía está en curso; recargá e intentá de nuevo';
 
 /**
  * Servicio de equipos y membresías (SCRUM-15). Reglas de autorización:
@@ -25,7 +27,10 @@ const CAPTAIN_SELF_MESSAGE = 'Transferí la capitanía o eliminá el equipo';
  * - Solo capitán: crear nada más que su rol en editar/archivar/miembros.
  * - No-miembro: 404 plano (sin leak de existencia).
  * - Mutaciones sobre equipos archivados: 404 (soft-delete efectivo).
- * - Invariante "exactamente 1 capitán" garantizado en transacción.
+ * - Invariante "exactamente 1 capitán" garantizado en transacción y, desde
+ *   SCRUM-31, respaldado en DB por el índice único parcial
+ *   `team_members_one_captain_per_team` (violación P2002 → 409).
+ * - Carreras (SCRUM-31): P2025 de un miembro borrado concurrentemente → 404.
  */
 export class TeamsService {
   /** Crea el equipo y al creador como capitán en UNA transacción. */
@@ -118,9 +123,15 @@ export class TeamsService {
   }
 
   /**
-   * Cambia el rol de un miembro. Transferencia de capitanía: promover a
-   * `capitan` degrada a TODOS los capitanes actuales a `jugador` dentro de
-   * una transacción (invariante: exactamente 1 capitán).
+   * Cambia el rol de un miembro. Transferencia de capitanía (SCRUM-31), en UNA
+   * transacción y en este orden (el índice único parcial no admite 2 capitanes
+   * ni siquiera transitoriamente):
+   *   1. degradar al capitán actual (el que pide la transferencia) a `jugador`,
+   *      exigiendo que SIGA siendo capitán (count=1); si una transferencia
+   *      concurrente ya lo degradó → 409;
+   *   2. promover al destino. Si otra transferencia concurrente ya promovió a
+   *      otro miembro, el índice lanza P2002 → 409.
+   * P2025 (destino borrado concurrentemente) → 404.
    */
   async changeRole(
     userId: string,
@@ -141,18 +152,31 @@ export class TeamsService {
     if (role === 'jugador' && targetUserId === userId) {
       throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
     }
-    await prisma.$transaction(async (tx) => {
-      if (role === 'capitan') {
-        await tx.teamMember.updateMany({
-          where: { teamId, role: 'capitan' },
-          data: { role: 'jugador' },
+    try {
+      await prisma.$transaction(async (tx) => {
+        if (role === 'capitan') {
+          const demoted = await tx.teamMember.updateMany({
+            where: { teamId, userId, role: 'capitan' },
+            data: { role: 'jugador' },
+          });
+          if (demoted.count !== 1) {
+            throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
+          }
+        }
+        await tx.teamMember.update({
+          where: { teamId_userId: { teamId, userId: targetUserId } },
+          data: { role },
         });
-      }
-      await tx.teamMember.update({
-        where: { teamId_userId: { teamId, userId: targetUserId } },
-        data: { role },
       });
-    });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
+      }
+      if (isRecordNotFoundError(err)) {
+        throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+      }
+      throw err;
+    }
     return this.getDetail(userId, teamId);
   }
 
@@ -168,9 +192,17 @@ export class TeamsService {
     if (!target) {
       throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
     }
-    await prisma.teamMember.delete({
-      where: { teamId_userId: { teamId, userId: targetUserId } },
-    });
+    try {
+      await prisma.teamMember.delete({
+        where: { teamId_userId: { teamId, userId: targetUserId } },
+      });
+    } catch (err) {
+      // SCRUM-31: doble remove concurrente — el otro request ya lo borró.
+      if (isRecordNotFoundError(err)) {
+        throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+      }
+      throw err;
+    }
   }
 
   private async requireMember(userId: string, teamId: string): Promise<{ team: TeamRow }> {
@@ -210,4 +242,8 @@ export class TeamsService {
 
 function isUniqueConstraintError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
+}
+
+function isRecordNotFoundError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2025';
 }
