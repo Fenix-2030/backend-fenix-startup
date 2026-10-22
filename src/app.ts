@@ -6,6 +6,7 @@ import { matchesRouter } from './modules/matches/routes';
 import { teamsRouter } from './modules/teams/routes';
 import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
+import { mapPrismaError } from './utils/prismaErrors';
 
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 
@@ -13,14 +14,17 @@ const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
  * Middleware de manejo de errores: responde SIEMPRE JSON consistente, sin
  * stack traces ni rutas locales en producción. Los errores de parseo de JSON
  * (express.json con body malformado) responden 400; los ApiError responden
- * su status con el envelope; el resto, 500 genérico.
+ * su status con el envelope; los errores de Prisma con mapeo compartido
+ * (`mapPrismaError`, p. ej. P2028 → 503) se convierten en ApiError; el resto,
+ * 500 genérico.
  */
 export function errorHandler(
-  err: unknown,
+  rawErr: unknown,
   _req: express.Request,
   res: express.Response,
   _next: express.NextFunction,
 ): void {
+  const err = mapPrismaError(rawErr) ?? rawErr;
   if (err instanceof ApiError) {
     const payload: Record<string, unknown> = { status: 'error', message: err.message };
     if (err.errors) {

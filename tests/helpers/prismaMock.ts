@@ -10,6 +10,11 @@
  * `teams.some.{side, team.members.some.{userId, role}}`). Un filtro no
  * soportado LANZA (fail-closed: el test se entera) y `match.findMany` sin
  * `where` también lanza (AC-17: prohibido listar sin filtro SQL).
+ * SCRUM-43: `$queryRaw` emula SOLO los locks de fila de src/utils/dbLocks.ts
+ * (Team FOR SHARE/FOR UPDATE, TeamMember FOR SHARE, matches propuestos FOR
+ * UPDATE) devolviendo las filas que leería Postgres; cualquier otra SQL lanza.
+ * Cada llamada queda registrada en `__rawLockLog()` para verificar el orden.
+ * `$transaction(fn, options)` registra las opciones en `__transactionOptions()`.
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
 export interface StoredUser {
@@ -84,6 +89,8 @@ let memberCounter = 0;
 let venueCounter = 0;
 let matchCounter = 0;
 let createError: Error | null = null;
+const rawLockLog: string[] = [];
+const transactionOptions: (object | undefined)[] = [];
 
 const FIXED_CREATED_AT = new Date('2026-10-20T12:00:00.000Z');
 const FIXED_UPDATED_AT = new Date('2026-10-20T13:00:00.000Z');
@@ -217,7 +224,14 @@ interface MockClient {
     deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
   };
   $disconnect(): Promise<void>;
-  $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T>;
+  $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
+  $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
+}
+
+/** Shape mínimo de `Prisma.sql` (`text` con placeholders $n + valores). */
+interface RawQuery {
+  text: string;
+  values: unknown[];
 }
 
 /** Shape de `include` de match que usan los servicios (venue y teams incluidos). */
@@ -319,6 +333,13 @@ function matchScalar(value: unknown, cond: unknown): boolean {
     if (keys.length === 1 && keys[0] === 'not') {
       return value !== (cond as { not: unknown }).not;
     }
+    if (keys.length === 1 && (keys[0] === 'gt' || keys[0] === 'lt') && value instanceof Date) {
+      const bound = (cond as { gt?: unknown; lt?: unknown })[keys[0]];
+      if (!(bound instanceof Date)) {
+        throw new Error('prismaMock: gt/lt solo soporta Date');
+      }
+      return keys[0] === 'gt' ? value.getTime() > bound.getTime() : value.getTime() < bound.getTime();
+    }
     throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
   }
   return value === cond;
@@ -372,7 +393,7 @@ function matchMatchTeamFilter(link: StoredMatchTeam, filter: Record<string, unkn
 
 /**
  * Emula el `where` de match (findMany/count/updateMany): id, ownerId, status
- * (igualdad o `in`), AND/OR y `teams.some`. Filtro desconocido → lanza.
+ * (igualdad o `in`), startAt (`gt`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
  */
 function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): boolean {
   for (const [key, cond] of Object.entries(where)) {
@@ -384,7 +405,7 @@ function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): bo
       if (key === 'AND' ? !results.every(Boolean) : !results.some(Boolean)) return false;
       continue;
     }
-    if (key === 'id' || key === 'ownerId' || key === 'status') {
+    if (key === 'id' || key === 'ownerId' || key === 'status' || key === 'startAt') {
       if (!matchScalar(match[key], cond)) return false;
       continue;
     }
@@ -812,10 +833,50 @@ const prisma: MockClient = {
 
   async $disconnect(): Promise<void> {},
 
-  async $transaction<T>(fn: (tx: MockClient) => Promise<T>): Promise<T> {
+  async $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T> {
+    transactionOptions.push(options);
     return fn(prisma);
   },
+
+  async $queryRaw<T = unknown>(query: RawQuery): Promise<T> {
+    return emulateRawLock(query) as T;
+  },
 };
+
+/**
+ * Emula los SELECT … FOR SHARE/UPDATE de src/utils/dbLocks.ts (el mock es
+ * single-thread: el lock en sí no hace nada, solo se devuelven las filas).
+ */
+function emulateRawLock(query: RawQuery): unknown[] {
+  const sql = query.text;
+  if (/FROM "Team" WHERE "id" IN \(.*\) ORDER BY "id" FOR SHARE$/.test(sql)) {
+    rawLockLog.push('team:share');
+    return (query.values as string[])
+      .map((id) => teamsById.get(id))
+      .filter((team): team is StoredTeam => team !== undefined)
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map((team) => ({ id: team.id, archived: team.archived }));
+  }
+  if (/FROM "Team" WHERE "id" = \$1 FOR UPDATE$/.test(sql)) {
+    rawLockLog.push('team:update');
+    const team = teamsById.get(query.values[0] as string);
+    return team ? [{ id: team.id, archived: team.archived }] : [];
+  }
+  if (/FROM "TeamMember" WHERE "teamId" = \$1 AND "userId" = \$2 FOR SHARE$/.test(sql)) {
+    rawLockLog.push('member:share');
+    const member = findMember(query.values[0] as string, query.values[1] as string);
+    return member ? [{ role: member.role }] : [];
+  }
+  if (/FROM "matches" m JOIN "match_teams" mt .* FOR UPDATE OF m$/.test(sql)) {
+    rawLockLog.push('matches:update');
+    const teamId = query.values[0] as string;
+    return [...matchesById.values()]
+      .filter((m) => m.status === 'propuesto' && findMatchTeams(m.id).some((link) => link.teamId === teamId))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map((m) => ({ id: m.id }));
+  }
+  throw new Error(`prismaMock: $queryRaw no soportado: ${sql}`);
+}
 
 export { prisma };
 
@@ -833,6 +894,18 @@ export function __resetMockPrisma(): void {
   venueCounter = 0;
   matchCounter = 0;
   createError = null;
+  rawLockLog.length = 0;
+  transactionOptions.length = 0;
+}
+
+/** Locks emulados por `$queryRaw`, en orden de llamada (SCRUM-43). */
+export function __rawLockLog(): string[] {
+  return [...rawLockLog];
+}
+
+/** Opciones recibidas por cada `$transaction` (SCRUM-43: maxWait/timeout). */
+export function __transactionOptions(): (object | undefined)[] {
+  return [...transactionOptions];
 }
 
 export function __storedUsers(): StoredUser[] {

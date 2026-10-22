@@ -115,6 +115,9 @@ describeIntegration('Endurecimiento de partidos (SCRUM-42, Postgres real)', () =
     const outcomes = { acceptFirst: 0, archiveFirst: 0 };
     for (let i = 0; i < ITERATIONS; i += 1) {
       await restoreRivalTeam();
+      // SCRUM-43: un confirmado futuro de una iteración anterior bloquearía el
+      // archivado (409); se neutralizan para que cada iteración sea independiente.
+      await prisma.match.updateMany({ where: { status: 'confirmado' }, data: { status: 'cancelado' } });
       const matchId = await insertMatch(world);
       // El archive es más corto que el accept: un retraso escalonado (0..24 ms)
       // explora ambos órdenes de la carrera en vez de uno solo.
@@ -125,15 +128,19 @@ describeIntegration('Endurecimiento de partidos (SCRUM-42, Postgres real)', () =
       const [acc, arc] = await Promise.all([accept(matchId), archive]);
       const final = await statusOf(matchId);
 
-      expect(arc.status).toBe(204);
+      // SCRUM-43 (contrato nuevo): accept→archivar = confirmado futuro → el
+      // archivado responde 409 y no cambia nada; archivar→accept = el
+      // archivado cancela el propuesto y el accept responde 409.
       if (acc.status === 200) {
         expect(acc.body.data.status).toBe('confirmado');
+        expect(arc.status).toBe(409);
         expect(final).toBe('confirmado');
         outcomes.acceptFirst += 1;
       } else {
         expect(acc.status).toBe(409);
-        expect(acc.body.message).toBe('Uno de los equipos está archivado');
-        expect(final).toBe('propuesto');
+        expect(acc.body.message).toBe('El partido ya no está pendiente de respuesta');
+        expect(arc.status).toBe(204);
+        expect(final).toBe('cancelado');
         outcomes.archiveFirst += 1;
       }
     }
