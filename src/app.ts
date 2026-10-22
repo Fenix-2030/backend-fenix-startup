@@ -2,8 +2,10 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import { authRouter } from './modules/auth/routes';
+import { comunasRouter } from './modules/comunas/routes';
 import { matchesRouter } from './modules/matches/routes';
 import { teamsRouter } from './modules/teams/routes';
+import { usersRouter } from './modules/users/routes';
 import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
 import { mapPrismaError } from './utils/prismaErrors';
@@ -128,6 +130,11 @@ export function createApp(options: AppOptions = {}): express.Express {
       cookieSecure: options.cookieSecure ?? false,
     }),
   );
+
+  // SCRUM-45: catálogo de comunas PÚBLICO (sin requireAuth: el registro lo
+  // necesita antes del login) y perfil del usuario autenticado.
+  app.use('/api/comunas', comunasRouter());
+  app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));

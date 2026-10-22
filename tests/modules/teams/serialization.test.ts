@@ -24,9 +24,11 @@ const MEMBER: TeamMemberRow = {
   user: { id: 'user-1', email: 'capitan@fenix.app', nombre: 'Capitán Fénix' },
 };
 
+const COMUNAS = [{ id: 'nunoa', nombre: 'Ñuñoa' }];
+
 describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', () => {
-  it('TeamSummary: { id, name, sport, logoUrl, memberCount, myRole, createdAt }', () => {
-    expect(toTeamSummary(TEAM, 3, 'capitan')).toEqual({
+  it('TeamSummary: { id, name, sport, logoUrl, memberCount, myRole, createdAt, comunas }', () => {
+    expect(toTeamSummary(TEAM, 3, 'capitan', COMUNAS)).toEqual({
       id: 'team-1',
       name: 'Los Pumas',
       sport: 'futbol',
@@ -34,11 +36,12 @@ describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', 
       memberCount: 3,
       myRole: 'capitan',
       createdAt: '2026-10-20T10:00:00.000Z',
+      comunas: [{ id: 'nunoa', nombre: 'Ñuñoa' }],
     });
   });
 
-  it('TeamDetail: incluye archived y members serializados', () => {
-    expect(toTeamDetail(TEAM, [MEMBER])).toEqual({
+  it('TeamDetail: incluye archived, members serializados y comunas (SCRUM-45)', () => {
+    expect(toTeamDetail(TEAM, [MEMBER], [])).toEqual({
       id: 'team-1',
       name: 'Los Pumas',
       sport: 'futbol',
@@ -54,6 +57,7 @@ describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', 
           user: { id: 'user-1', email: 'capitan@fenix.app', name: 'Capitán Fénix' },
         },
       ],
+      comunas: [],
     });
   });
 

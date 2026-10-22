@@ -32,6 +32,7 @@ describe('POST /api/auth/register', () => {
       email: VALID_EMAIL,
       nombre: VALID_NOMBRE,
       createdAt: '2026-10-20T12:00:00.000Z',
+      comunas: [], // SCRUM-45: sin comunaIds → []
     });
     expect(user.passwordHash).toBeUndefined();
     expect(JSON.stringify(res.body)).not.toContain('passwordHash');

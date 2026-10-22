@@ -89,3 +89,17 @@ export async function lockPendingMatchesOfTeam(tx: Tx, teamId: string): Promise<
   );
   return rows.map((row) => row.id);
 }
+
+/**
+ * Lock exclusivo (FOR UPDATE) de la fila del usuario; `null` si no existe
+ * (SCRUM-45). Serializa dos reemplazos concurrentes de sus comunas
+ * (`PUT /users/me/comunas`): sin él, en READ COMMITTED dos `deleteMany` +
+ * `createMany` cruzados podían dejar la UNIÓN de ambos sets (> 5 comunas).
+ * Independiente del orden global de arriba: esa transacción no toma otros locks.
+ */
+export async function lockUserForUpdate(tx: Tx, userId: string): Promise<{ id: string } | null> {
+  const rows = await tx.$queryRaw<{ id: string }[]>(
+    Prisma.sql`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`,
+  );
+  return rows[0] ?? null;
+}
