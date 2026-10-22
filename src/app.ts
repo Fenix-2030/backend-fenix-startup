@@ -10,6 +10,36 @@ import { ApiError } from './utils/httpError';
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 
 /**
+ * Status 4xx que Express o body-parser adjuntan a sus propios errores (p. ej.
+ * el router marca con 400 el URIError de un parámetro con percent-encoding
+ * inválido, como `/api/teams/%E0%A4%A`; body-parser usa 413/415). Sin este
+ * mapeo esos errores caían al 500 genérico (SCRUM-44 D1). Devuelve null si el
+ * error no trae un status de cliente válido.
+ */
+function clientErrorStatus(err: unknown): number | null {
+  if (typeof err !== 'object' || err === null) {
+    return null;
+  }
+  const candidate = (err as { status?: unknown; statusCode?: unknown }).status ??
+    (err as { statusCode?: unknown }).statusCode;
+  if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 400 && candidate < 500) {
+    return candidate;
+  }
+  return null;
+}
+
+/** Mensaje fijo por tipo de error de cliente: nunca se reenvía el message interno. */
+function clientErrorMessage(err: unknown, status: number): string {
+  if (err instanceof URIError) {
+    return 'Parámetro de URL inválido';
+  }
+  if (status === 413) {
+    return 'El body excede el tamaño permitido';
+  }
+  return 'Solicitud inválida';
+}
+
+/**
  * Middleware de manejo de errores: responde SIEMPRE JSON consistente, sin
  * stack traces ni rutas locales en producción. Los errores de parseo de JSON
  * (express.json con body malformado) responden 400; los ApiError responden
@@ -38,6 +68,12 @@ export function errorHandler(
 
   if (isParseError) {
     res.status(400).json({ status: 'error', message: 'JSON inválido en el body' });
+    return;
+  }
+
+  const clientStatus = clientErrorStatus(err);
+  if (clientStatus !== null) {
+    res.status(clientStatus).json({ status: 'error', message: clientErrorMessage(err, clientStatus) });
     return;
   }
 
