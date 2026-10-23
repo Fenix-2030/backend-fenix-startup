@@ -3,10 +3,14 @@ import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAu
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { VenuesService } from './service';
-import { validateCreateVenue, validateListVenuesQuery, validateUpdateVenue } from './validation';
+import {
+  QUERY_INVALID_MESSAGE,
+  VENUE_INVALID_MESSAGE,
+  validateCreateVenue,
+  validateListVenuesQuery,
+  validateUpdateVenue,
+} from './validation';
 
-const VENUE_INVALID_MESSAGE = 'Datos de cancha inválidos';
-const QUERY_INVALID_MESSAGE = 'Parámetros de búsqueda inválidos';
 const INVALID_VENUE_ID_MESSAGE = 'El id de la cancha es inválido';
 
 /** Los ids de cancha son cuids generados por Prisma; esto rechaza basura obvia. */
@@ -53,7 +57,9 @@ export function venuesRouter(options: VenuesRouterOptions): Router {
     res.status(201).json({ status: 'success', data: detail });
   }));
 
-  // 2. GET /venues?city&sport&includeArchived&limit&offset — listado paginado → 200 { venues, total, limit, offset }
+  // 2. GET /venues?city&sport&comunaId&forTeamId&includeArchived&limit&offset
+  //    — listado paginado → 200 { venues, total, limit, offset }. Con forTeamId
+  //    (SCRUM-47) cada cancha suma `inTeamComunas` y van primero las de sus comunas.
   router.get('/', asyncHandler(async (req: Request, res: Response) => {
     const { errors, value } = validateListVenuesQuery(req.query as unknown as Record<string, unknown>);
     if (value === null) {

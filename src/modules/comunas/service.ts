@@ -21,16 +21,22 @@ export async function listComunas(): Promise<ComunaView[]> {
 /**
  * Resuelve `ids` (ya validados en forma) contra el catálogo y devuelve sus
  * ComunaView ordenadas. Si alguno no existe → 400 con
- * `errors[{ field: 'comunaIds', message: 'Comuna inválida: <id>' }]` (el
- * primero, en el orden recibido) y `message` = el del endpoint. Se llama
+ * `errors[{ field, message: 'Comuna inválida: <id>' }]` (el primero, en el
+ * orden recibido; `field` = 'comunaIds' salvo que se indique otro, p. ej.
+ * 'comunaId' en canchas — SCRUM-47) y `message` = el del endpoint. Se llama
  * ANTES de cualquier escritura de la transacción.
  */
-export async function resolveComunas(db: Db, ids: string[], invalidMessage: string): Promise<ComunaView[]> {
+export async function resolveComunas(
+  db: Db,
+  ids: string[],
+  invalidMessage: string,
+  field: string = COMUNAS_FIELD,
+): Promise<ComunaView[]> {
   const rows = await db.comuna.findMany({ where: { id: { in: ids } }, select: { id: true, nombre: true } });
   const found = new Set(rows.map((row) => row.id));
   const missing = ids.find((id) => !found.has(id));
   if (missing !== undefined) {
-    throw new ApiError(400, invalidMessage, [{ field: COMUNAS_FIELD, message: comunaInvalidMessage(missing) }]);
+    throw new ApiError(400, invalidMessage, [{ field, message: comunaInvalidMessage(missing) }]);
   }
   return sortComunas(rows.map(toComunaView));
 }

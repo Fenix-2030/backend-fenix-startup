@@ -1,5 +1,6 @@
 import type { FieldError } from '../../utils/httpError';
 import { SPORTS, type Sport } from '../teams/validation';
+import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
 
 /**
  * Validación de inputs del módulo de canchas (SCRUM-16). Los tokens de
@@ -7,6 +8,9 @@ import { SPORTS, type Sport } from '../teams/validation';
  * de SCRUM-15, importado para que no haya dos fuentes de verdad):
  *   SportToken: 'futbol' | 'basquetbol' | 'otro'
  *   sports: SportToken[] (1..3, sin repetidos)
+ * SCRUM-47: `comunaId` (slug del catálogo de comunas) es obligatorio en el
+ * POST y editable (pero no anulable) en el PATCH. Acá se valida solo la FORMA;
+ * que exista en el catálogo lo verifica el servicio (resolveComunas).
  */
 export interface ValidationResult<T> {
   errors: FieldError[];
@@ -21,6 +25,7 @@ export interface CreateVenueInput {
   lat: number | null;
   lng: number | null;
   photos: string[];
+  comunaId: string;
 }
 
 export interface UpdateVenueInput {
@@ -31,11 +36,16 @@ export interface UpdateVenueInput {
   lat?: number | null;
   lng?: number | null;
   photos?: string[];
+  comunaId?: string;
 }
 
 export interface ListVenuesQuery {
   city: string | null;
   sport: Sport | null;
+  /** SCRUM-47: filtra por comuna (forma validada; existencia en el servicio). */
+  comunaId: string | null;
+  /** SCRUM-47: ordena primero las canchas de las comunas de este equipo. */
+  forTeamId: string | null;
   includeArchived: boolean;
   limit: number;
   offset: number;
@@ -65,6 +75,16 @@ export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "
 export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
 export const OFFSET_QUERY_ERROR = 'offset debe ser un entero mayor o igual a 0';
 export const CITY_QUERY_ERROR = 'city debe ser un texto';
+export const COMUNA_ID_FIELD = 'comunaId';
+export const COMUNA_REQUIRED_ERROR = 'Elegí la comuna de la cancha';
+export const FOR_TEAM_ID_QUERY_ERROR = 'forTeamId debe ser un id de equipo válido';
+
+/** Mensajes de envelope (los usan rutas y servicio). */
+export const VENUE_INVALID_MESSAGE = 'Datos de cancha inválidos';
+export const QUERY_INVALID_MESSAGE = 'Parámetros de búsqueda inválidos';
+
+/** Forma de un id de equipo (cuid de Prisma; mismo patrón que teams/routes). */
+const TEAM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function asRecord(body: unknown): Record<string, unknown> {
   return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
@@ -139,6 +159,22 @@ function validateLng(raw: unknown): { errors: FieldError[]; value: number | null
   return { errors: [], value: raw };
 }
 
+/**
+ * comunaId (SCRUM-47) en body: ausente, `null` o '' → "Elegí la comuna de la
+ * cancha" (en el PATCH `null` tampoco se permite: la comuna no se puede
+ * quitar); no-string o sin forma de slug → "Comuna inválida" (el id se
+ * refleja solo si cumple `^[a-z0-9-]{1,64}$`, ver comunaInvalidMessage).
+ */
+function validateComunaId(raw: unknown): { errors: FieldError[]; value: string | null } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { errors: [{ field: COMUNA_ID_FIELD, message: COMUNA_REQUIRED_ERROR }], value: null };
+  }
+  if (typeof raw !== 'string' || !COMUNA_ID_PATTERN.test(raw)) {
+    return { errors: [{ field: COMUNA_ID_FIELD, message: comunaInvalidMessage(raw) }], value: null };
+  }
+  return { errors: [], value: raw };
+}
+
 /** Las URLs de fotos solo se VALIDAN (protocolo http/https + longitud); el BE nunca las fetchea (anti-SSRF). */
 function isHttpUrl(raw: string): boolean {
   let url: URL;
@@ -180,6 +216,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
   const lat = validateLat(record.lat);
   const lng = validateLng(record.lng);
   const photos = validatePhotos(record.photos);
+  const comunaId = validateComunaId(record.comunaId);
   const errors = [
     ...name.errors,
     ...sports.errors,
@@ -188,6 +225,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
     ...lat.errors,
     ...lng.errors,
     ...photos.errors,
+    ...comunaId.errors,
   ];
   const nameValue = name.value;
   const sportsValue = sports.value;
@@ -196,6 +234,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
   const latValue = lat.value;
   const lngValue = lng.value;
   const photosValue = photos.value;
+  const comunaIdValue = comunaId.value;
   if (
     nameValue === null ||
     sportsValue === null ||
@@ -203,7 +242,8 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
     cityValue === null ||
     latValue === undefined ||
     lngValue === undefined ||
-    photosValue === null
+    photosValue === null ||
+    comunaIdValue === null
   ) {
     return { errors, value: null };
   }
@@ -221,6 +261,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
       lat: latValue,
       lng: lngValue,
       photos: photosValue,
+      comunaId: comunaIdValue,
     },
   };
 }
@@ -234,7 +275,8 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   const hasLat = 'lat' in record;
   const hasLng = 'lng' in record;
   const hasPhotos = 'photos' in record;
-  if (!hasName && !hasSports && !hasAddress && !hasCity && !hasLat && !hasLng && !hasPhotos) {
+  const hasComunaId = 'comunaId' in record;
+  if (!hasName && !hasSports && !hasAddress && !hasCity && !hasLat && !hasLng && !hasPhotos && !hasComunaId) {
     return { errors: [{ field: 'body', message: EMPTY_UPDATE_ERROR }], value: null };
   }
   const name = hasName ? validateName(record.name) : { errors: [], value: null };
@@ -244,6 +286,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   const lat = hasLat ? validateLat(record.lat) : { errors: [], value: null };
   const lng = hasLng ? validateLng(record.lng) : { errors: [], value: null };
   const photos = hasPhotos ? validatePhotos(record.photos) : { errors: [], value: null };
+  const comunaId = hasComunaId ? validateComunaId(record.comunaId) : { errors: [], value: null };
   const errors = [
     ...name.errors,
     ...sports.errors,
@@ -252,6 +295,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
     ...lat.errors,
     ...lng.errors,
     ...photos.errors,
+    ...comunaId.errors,
   ];
   const anyInvalid =
     (hasName && name.value === null) ||
@@ -260,7 +304,8 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
     (hasCity && city.value === null) ||
     (hasLat && lat.value === undefined) ||
     (hasLng && lng.value === undefined) ||
-    (hasPhotos && photos.value === null);
+    (hasPhotos && photos.value === null) ||
+    (hasComunaId && comunaId.value === null);
   if (anyInvalid) {
     return { errors, value: null };
   }
@@ -272,6 +317,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   if (hasLat) value.lat = lat.value; // number | null: null limpia el campo
   if (hasLng) value.lng = lng.value;
   if (hasPhotos) value.photos = photos.value ?? undefined;
+  if (hasComunaId) value.comunaId = comunaId.value ?? undefined;
   return { errors: [], value };
 }
 
@@ -310,6 +356,28 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
     }
   }
 
+  // SCRUM-47: comunaId estricto (como sport): string con forma de slug; que
+  // exista en el catálogo lo verifica el servicio.
+  const comunaIdRaw = query.comunaId;
+  let comunaId: string | null = null;
+  if (comunaIdRaw !== undefined) {
+    if (typeof comunaIdRaw !== 'string' || !COMUNA_ID_PATTERN.test(comunaIdRaw)) {
+      errors.push({ field: COMUNA_ID_FIELD, message: comunaInvalidMessage(comunaIdRaw) });
+    } else {
+      comunaId = comunaIdRaw;
+    }
+  }
+
+  const forTeamIdRaw = query.forTeamId;
+  let forTeamId: string | null = null;
+  if (forTeamIdRaw !== undefined) {
+    if (typeof forTeamIdRaw !== 'string' || !TEAM_ID_PATTERN.test(forTeamIdRaw)) {
+      errors.push({ field: 'forTeamId', message: FOR_TEAM_ID_QUERY_ERROR });
+    } else {
+      forTeamId = forTeamIdRaw;
+    }
+  }
+
   // includeArchived leniente (mismo patrón que teams): solo 'true' activa.
   const includeArchived = query.includeArchived === 'true';
 
@@ -336,5 +404,5 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
   if (errors.length > 0) {
     return { errors, value: null };
   }
-  return { errors: [], value: { city, sport, includeArchived, limit, offset } };
+  return { errors: [], value: { city, sport, comunaId, forTeamId, includeArchived, limit, offset } };
 }

@@ -95,8 +95,11 @@ describe('GET /api/venues (SCRUM-16, AC-03)', () => {
       photos: [],
       lat: null,
       lng: null,
+      comuna: null,
       createdAt: '2026-10-20T12:00:00.000Z',
     });
+    // Sin forTeamId la clave inTeamComunas se OMITE (SCRUM-47).
+    expect(res.body.data.venues[0]).not.toHaveProperty('inTeamComunas');
   });
 
   it('AC-03: ?city=Cordoba filtra contains case-insensitive → solo A y C', async () => {

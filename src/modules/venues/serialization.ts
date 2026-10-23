@@ -1,4 +1,5 @@
 import { ApiError } from '../../utils/httpError';
+import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serialization';
 
 /**
  * Serialización REAL de canchas — shapes EXACTOS del wire-contract congelado
@@ -6,6 +7,9 @@ import { ApiError } from '../../utils/httpError';
  *   VenueSummary: { id, name, sports: SportToken[], city, address, photos: string[], lat, lng, createdAt }
  *   VenueDetail:  { id, name, sports, city, address, photos, lat, lng, archived, createdAt, updatedAt,
  *                   owner: { id, email, nombre } }
+ * SCRUM-47: ambos suman `comuna: ComunaView | null` (null = cancha previa a
+ * la migración, sin comuna asignada) y, SOLO en el listado con `forTeamId`,
+ * VenueSummary suma `inTeamComunas: boolean` (sin forTeamId la clave se omite).
  * lat/lng se serializan como number|null. El campo de BD `User.nombre` se
  * serializa como `nombre` (a diferencia de teams, que lo mapea a `name`).
  */
@@ -18,7 +22,13 @@ export interface VenueSummaryView {
   photos: string[];
   lat: number | null;
   lng: number | null;
+  comuna: ComunaView | null;
   createdAt: string;
+}
+
+/** VenueSummary del listado con `forTeamId` (SCRUM-47). */
+export interface VenueForTeamSummaryView extends VenueSummaryView {
+  inTeamComunas: boolean;
 }
 
 export interface VenueOwnerView {
@@ -44,8 +54,14 @@ export interface VenueRow {
   photos: string[];
   archived: boolean;
   ownerId: string;
+  comunaId: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** Fila con la comuna incluida (`include: { comuna: true }`): requerida para serializar. */
+export interface VenueWithComunaRow extends VenueRow {
+  comuna: ComunaRow | null;
 }
 
 export interface VenueOwnerRow {
@@ -54,7 +70,21 @@ export interface VenueOwnerRow {
   nombre: string;
 }
 
-export function toVenueSummary(venue: VenueRow): VenueSummaryView {
+/**
+ * Comuna de la cancha. Defensivo: si hay comunaId pero no vino la relación
+ * (include olvidado o inconsistencia) → 500, nunca un `null` silencioso.
+ */
+function venueComuna(venue: VenueWithComunaRow): ComunaView | null {
+  if (venue.comunaId === null) {
+    return null;
+  }
+  if (!venue.comuna) {
+    throw new ApiError(500, 'Inconsistencia de datos: cancha sin comuna');
+  }
+  return toComunaView(venue.comuna);
+}
+
+export function toVenueSummary(venue: VenueWithComunaRow): VenueSummaryView {
   return {
     id: venue.id,
     name: venue.name,
@@ -64,11 +94,16 @@ export function toVenueSummary(venue: VenueRow): VenueSummaryView {
     photos: venue.photos,
     lat: venue.lat,
     lng: venue.lng,
+    comuna: venueComuna(venue),
     createdAt: venue.createdAt.toISOString(),
   };
 }
 
-export function toVenueDetail(venue: VenueRow, owner: VenueOwnerRow | null | undefined): VenueDetailView {
+export function toVenueForTeamSummary(venue: VenueWithComunaRow, inTeamComunas: boolean): VenueForTeamSummaryView {
+  return { ...toVenueSummary(venue), inTeamComunas };
+}
+
+export function toVenueDetail(venue: VenueWithComunaRow, owner: VenueOwnerRow | null | undefined): VenueDetailView {
   if (!owner) {
     // Con FK ownerId → users un venue siempre tiene dueño; esto es solo
     // defensivo ante inconsistencia de datos (nunca ante request válido).
@@ -83,6 +118,7 @@ export function toVenueDetail(venue: VenueRow, owner: VenueOwnerRow | null | und
     photos: venue.photos,
     lat: venue.lat,
     lng: venue.lng,
+    comuna: venueComuna(venue),
     archived: venue.archived,
     createdAt: venue.createdAt.toISOString(),
     updatedAt: venue.updatedAt.toISOString(),

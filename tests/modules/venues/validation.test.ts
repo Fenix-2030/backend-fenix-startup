@@ -12,6 +12,7 @@ const VALID_CREATE = {
   lat: -31.4,
   lng: -64.18,
   photos: ['https://cdn.example.com/f1.jpg'],
+  comunaId: 'nunoa',
 };
 
 describe('validateCreateVenue (SCRUM-16, unit)', () => {
@@ -26,6 +27,7 @@ describe('validateCreateVenue (SCRUM-16, unit)', () => {
       lat: -31.4,
       lng: -64.18,
       photos: ['https://cdn.example.com/f1.jpg'],
+      comunaId: 'nunoa',
     });
   });
 
@@ -55,7 +57,7 @@ describe('validateCreateVenue (SCRUM-16, unit)', () => {
   });
 
   it('photos ausente → [] por default; null → inválido', () => {
-    const sinFotos = validateCreateVenue({ name: 'X', sports: ['otro'], address: 'Calle 12345', city: 'Rosario' });
+    const sinFotos = validateCreateVenue({ name: 'X', sports: ['otro'], address: 'Calle 12345', city: 'Rosario', comunaId: 'macul' });
     expect(sinFotos.value?.photos).toEqual([]);
 
     const nullFotos = validateCreateVenue({ ...VALID_CREATE, photos: null });
@@ -132,6 +134,8 @@ describe('validateListVenuesQuery (SCRUM-16, unit)', () => {
     expect(value).toEqual({
       city: null,
       sport: null,
+      comunaId: null,
+      forTeamId: null,
       includeArchived: false,
       limit: 20,
       offset: 0,

@@ -67,12 +67,18 @@ model Venue {
   archived  Boolean  @default(false)
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id])
+  // SCRUM-47 (SCRUM-41 · C): comuna del catálogo. NULL solo en canchas previas
+  // a la migración 20261023120000_venue_comuna (sin backfill): el POST la exige
+  // y el PATCH no permite quitarla. RESTRICT: el catálogo no se borra con referencias.
+  comunaId  String?
+  comuna    Comuna?  @relation(fields: [comunaId], references: [id], onDelete: Restrict)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   matches   Match[]
 
   @@index([ownerId])
   @@index([city])
+  @@index([comunaId])
   @@map("venues")
 }
 
@@ -132,6 +138,7 @@ model Comuna {
   region String       @default("RM")
   users  UserComuna[]
   teams  TeamComuna[]
+  venues Venue[]
 
   @@map("comunas")
 }
