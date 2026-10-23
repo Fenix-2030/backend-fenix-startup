@@ -19,9 +19,12 @@ import { prisma } from '../../config/prisma';
  * del usuario se escapan antes (ver `escapeLikePattern`).
  */
 
-/** Letras con tilde/diéresis y ñ → letra base (misma longitud, posición a posición). */
-export const ACCENTED_CHARS = 'áéíóúàèìòùäëïöüâêîôûñÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑ';
-export const BASE_CHARS = 'aeiouaeiouaeiouaeiounAEIOUAEIOUAEIOUAEIOUN';
+/**
+ * Letras con tilde/diéresis/virgulilla, ñ y ç → letra base (misma longitud,
+ * posición a posición). Review SCRUM-46: se suman ã/õ/ç (nombres como "Conceição").
+ */
+export const ACCENTED_CHARS = 'áéíóúàèìòùäëïöüâêîôûñãõçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÃÕÇ';
+export const BASE_CHARS = 'aeiouaeiouaeiouaeiounaocAEIOUAEIOUAEIOUAEIOUNAOC';
 
 export interface RivalsQueryParams {
   teamId: string;
