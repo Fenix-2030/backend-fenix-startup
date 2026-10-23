@@ -115,7 +115,8 @@ export class VenuesService {
     const where = filters.length > 0 ? { AND: filters } : {};
     const rows = await prisma.venue.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      // Desempate por id (review SCRUM-47): mismo orden determinístico que la ruta forTeamId.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: WITH_COMUNA,
     });
     const needle = query.city !== null ? normalizeCity(query.city) : null;

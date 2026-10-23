@@ -95,7 +95,9 @@ describeIntegration('Migración venue_comuna (SCRUM-47, AC-C1, Postgres real)', 
       'DROP INDEX "venues_comunaId_idx"',
       'ALTER TABLE "venues" DROP COLUMN "comunaId"',
     ]);
-    expect(up).toHaveLength(3);
+    // 1ª sentencia: lock_timeout (review SCRUM-47); luego ADD COLUMN, índice y FK.
+    expect(up).toHaveLength(4);
+    expect(up[0]).toBe("SET LOCAL lock_timeout = '5s'");
 
     await expect(
       prisma.$transaction(

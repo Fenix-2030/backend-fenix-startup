@@ -18,12 +18,15 @@
 --   DELETE FROM "_prisma_migrations" WHERE "migration_name" = '20261023120000_venue_comuna'
 -- El DOWN pierde las comunas asignadas a las canchas (no hay otra copia).
 --
--- LOCK: ADD COLUMN nullable sin default es solo catálogo (instantáneo, sin
--- reescribir la tabla) pero toma ACCESS EXCLUSIVE breve sobre "venues". El
--- CREATE INDEX (no CONCURRENTLY: Prisma corre cada migración en una
--- transacción) bloquea escrituras en "venues" mientras indexa; con la columna
--- recién creada en NULL es inmediato. La FK valida filas existentes (todas
--- NULL → trivial) con SHARE ROW EXCLUSIVE sobre "venues" y "comunas".
+-- LOCK (review SCRUM-47, medido con pg_locks): Prisma corre la migración en
+-- UNA transacción, así que el ACCESS EXCLUSIVE del ADD COLUMN sobre "venues"
+-- se mantiene hasta el COMMIT (bloquea lecturas y escrituras de "venues"
+-- durante toda la migración). Con la columna nueva en NULL, el índice y la
+-- validación de la FK son inmediatos, así que dura milisegundos. El riesgo es
+-- quedar en cola detrás de una consulta larga sobre "venues" y bloquear todo
+-- lo que llegue después: por eso lock_timeout de 5 s (si no obtiene el lock,
+-- la migración falla limpia y se reintenta el deploy).
+SET LOCAL lock_timeout = '5s';
 
 -- AlterTable
 ALTER TABLE "venues" ADD COLUMN     "comunaId" TEXT;
