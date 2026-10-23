@@ -114,3 +114,44 @@ export function toTeamDetail(
     comunas,
   };
 }
+
+/**
+ * SCRUM-46: rival sugerido. SOLO datos públicos del equipo: nunca miembros,
+ * emails, capitán ni memberCount.
+ */
+export interface RivalView {
+  id: string;
+  name: string;
+  sport: string;
+  logoUrl: string | null;
+  comunas: ComunaView[];
+  sharedComunas: number;
+}
+
+export interface RivalsPageView {
+  teams: RivalView[];
+  total: number;
+  limit: number;
+  offset: number;
+  teamHasComunas: boolean;
+}
+
+export interface RivalSourceRow {
+  id: string;
+  name: string;
+  sport: string;
+  logoUrl: string | null;
+  sharedComunas: number;
+}
+
+/** Construye el RivalView campo a campo (allowlist: nada de la fila se filtra por accidente). */
+export function toRivalView(row: RivalSourceRow, comunas: ComunaView[]): RivalView {
+  return {
+    id: row.id,
+    name: row.name,
+    sport: row.sport,
+    logoUrl: row.logoUrl,
+    comunas,
+    sharedComunas: row.sharedComunas,
+  };
+}
