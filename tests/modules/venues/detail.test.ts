@@ -25,6 +25,7 @@ describe('GET /api/venues/:venueId (SCRUM-16, AC-04)', () => {
       lng: -64.18,
       photos: ['https://cdn.example.com/f1.jpg'],
       ownerId: owner.id,
+      comunaId: 'nunoa',
       createdAt: new Date('2026-10-20T10:00:00.000Z'),
       updatedAt: new Date('2026-10-20T10:00:00.000Z'),
     });
@@ -42,11 +43,21 @@ describe('GET /api/venues/:venueId (SCRUM-16, AC-04)', () => {
       photos: ['https://cdn.example.com/f1.jpg'],
       lat: -31.4,
       lng: -64.18,
+      comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
       archived: false,
       createdAt: '2026-10-20T10:00:00.000Z',
       updatedAt: '2026-10-20T10:00:00.000Z',
       owner: { id: owner.id, email: owner.email, nombre: owner.nombre },
     });
+  });
+
+  it('SCRUM-47: cancha previa a la migración (sin comuna) → comuna: null', async () => {
+    __seedVenue({ id: 'venue-legacy', name: 'Legada', ownerId: owner.id });
+
+    const res = await request(app).get('/api/venues/venue-legacy').set('Authorization', bearer(stranger));
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.comuna).toBeNull();
   });
 
   it('AC-04: id malformado → 400', async () => {

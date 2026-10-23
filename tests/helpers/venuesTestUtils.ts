@@ -17,6 +17,7 @@ export async function createVenueViaApi(
     lat?: number | null;
     lng?: number | null;
     photos?: string[];
+    comunaId: string;
   },
 ): Promise<Record<string, unknown>> {
   const res: Response = await request(app)

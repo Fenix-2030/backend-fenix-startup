@@ -10,6 +10,7 @@ const VALID_BODY = {
   lat: -31.4,
   lng: -64.18,
   photos: ['https://cdn.example.com/f1.jpg'],
+  comunaId: 'nunoa',
 };
 
 describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
@@ -39,6 +40,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
     expect(venue.lat).toBe(-31.4);
     expect(venue.lng).toBe(-64.18);
     expect(venue.photos).toEqual(['https://cdn.example.com/f1.jpg']);
+    expect(venue.comuna).toEqual({ id: 'nunoa', nombre: 'Ñuñoa' });
     expect(venue.archived).toBe(false);
     expect(venue.createdAt).toEqual(expect.any(String));
     expect(venue.updatedAt).toEqual(expect.any(String));
@@ -49,7 +51,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
     const res = await request(app)
       .post('/api/venues')
       .set('Authorization', bearer(owner))
-      .send({ name: 'Cancha Simple', sports: ['otro'], address: 'Calle Falsa 123', city: 'Rosario' });
+      .send({ name: 'Cancha Simple', sports: ['otro'], address: 'Calle Falsa 123', city: 'Rosario', comunaId: 'macul' });
 
     expect(res.status).toBe(201);
     expect(res.body.data.lat).toBeNull();
@@ -66,6 +68,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
         sports: ['basquetbol', 'otro', 'futbol'],
         address: 'Av. Uno 12345',
         city: 'La Plata',
+        comunaId: 'santiago',
       });
 
     expect(res.status).toBe(201);
@@ -81,6 +84,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
         sports: ['futbol'],
         address: '  Av. Siempre Viva 742  ',
         city: '  Córdoba  ',
+        comunaId: 'nunoa',
       });
 
     expect(res.status).toBe(201);
@@ -99,7 +103,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
     { desc: 'sports con token en mayúsculas (enum wire es lowercase exacto)', body: { ...VALID_BODY, sports: ['FUTBOL'] }, field: 'sports' },
     { desc: 'sports con repetidos', body: { ...VALID_BODY, sports: ['futbol', 'futbol'] }, field: 'sports' },
     { desc: 'sports con 4 elementos', body: { ...VALID_BODY, sports: ['futbol', 'basquetbol', 'otro', 'futbol'] }, field: 'sports' },
-    { desc: 'sports ausente', body: { name: VALID_BODY.name, address: VALID_BODY.address, city: VALID_BODY.city }, field: 'sports' },
+    { desc: 'sports ausente', body: { name: VALID_BODY.name, address: VALID_BODY.address, city: VALID_BODY.city, comunaId: VALID_BODY.comunaId }, field: 'sports' },
     { desc: 'sports no array', body: { ...VALID_BODY, sports: 'futbol' }, field: 'sports' },
     { desc: 'address con 4 caracteres', body: { ...VALID_BODY, address: 'abcd' }, field: 'address' },
     { desc: 'address con 201 caracteres', body: { ...VALID_BODY, address: 'a'.repeat(201) }, field: 'address' },

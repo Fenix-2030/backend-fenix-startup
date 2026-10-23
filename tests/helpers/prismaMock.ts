@@ -23,6 +23,11 @@ import { comunasCatalog } from './comunasCatalog';
  * compuesta (P2002) y FK hacia comuna/usuario/equipo (P2003). Sus `where`
  * soportan SOLO lo que usan los servicios; cualquier otro filtro LANZA.
  * `$queryRaw` emula además el lock `users FOR NO KEY UPDATE`.
+ * SCRUM-47: `venue.comunaId` (nullable) con FK a comuna (P2003) en
+ * create/update; `include` de venue soporta SOLO `{ comuna: true }` (otra
+ * clave LANZA) y el where de venue suma `id` (`{ in }`) y `comunaId`. El SQL
+ * del listado con forTeamId (src/modules/venues/teamOrderQuery.ts) NO se
+ * emula: los tests unitarios mockean ese módulo.
  * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
  * servicios validan todo ANTES de escribir; el rollback real se prueba en
  * tests/integration.
@@ -65,9 +70,17 @@ export interface StoredVenue {
   photos: string[];
   archived: boolean;
   ownerId: string;
+  comunaId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** `include` de venue soportado (SCRUM-47). */
+interface VenueIncludeArgs {
+  comuna?: boolean;
+}
+
+type VenueWithIncludes = StoredVenue & { comuna?: StoredComuna | null };
 
 export interface StoredMatch {
   id: string;
@@ -219,17 +232,24 @@ interface MockClient {
         lat?: number | null;
         lng?: number | null;
         photos?: string[];
+        comunaId?: string | null;
         ownerId: string;
       };
-    }): Promise<StoredVenue>;
-    findUnique(args: { where: { id: string } }): Promise<StoredVenue | null>;
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes>;
+    findUnique(args: { where: { id: string }; include?: VenueIncludeArgs }): Promise<VenueWithIncludes | null>;
     findMany(args: {
       where?: Record<string, unknown>;
       orderBy?: object;
+      include?: VenueIncludeArgs;
       skip?: number;
       take?: number;
-    }): Promise<StoredVenue[]>;
-    update(args: { where: { id: string }; data: Partial<StoredVenue> }): Promise<StoredVenue>;
+    }): Promise<VenueWithIncludes[]>;
+    update(args: {
+      where: { id: string };
+      data: Partial<StoredVenue>;
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes>;
     count(args: { where?: Record<string, unknown> }): Promise<number>;
   };
   match: {
@@ -353,6 +373,13 @@ function matchVenueFilters(venue: StoredVenue, filters: Record<string, unknown>)
       }
       continue;
     }
+    if (key === 'id' || key === 'comunaId') {
+      // SCRUM-47: `id: { in }` (carga de la página de forTeamId) y `comunaId` exacto.
+      if (!matchScalar(venue[key], cond)) {
+        return false;
+      }
+      continue;
+    }
     if (key === 'city') {
       const cityCond = cond as { contains?: string };
       if (typeof cityCond?.contains === 'string') {
@@ -373,6 +400,29 @@ function matchVenueFilters(venue: StoredVenue, filters: Record<string, unknown>)
     return false;
   }
   return true;
+}
+
+/** Copia de una cancha (sin aliasear los arrays del store) + includes soportados. */
+function venueOut(venue: StoredVenue, include?: VenueIncludeArgs): VenueWithIncludes {
+  const out: VenueWithIncludes = { ...venue, sports: [...venue.sports], photos: [...venue.photos] };
+  if (include) {
+    const unsupported = Object.keys(include).filter((key) => key !== 'comuna');
+    if (unsupported.length > 0) {
+      throw new Error(`prismaMock: include de venue no soportado: ${unsupported.join(',')}`);
+    }
+    if (include.comuna) {
+      const comuna = venue.comunaId !== null ? comunasById.get(venue.comunaId) : undefined;
+      out.comuna = comuna ? { ...comuna } : null;
+    }
+  }
+  return out;
+}
+
+/** FK venues.comunaId → comunas (P2003), como Postgres. */
+function assertVenueComunaFk(comunaId: string | null | undefined): void {
+  if (comunaId !== undefined && comunaId !== null && !comunasById.has(comunaId)) {
+    throw foreignKeyError('venues_comunaId_fkey (index)');
+  }
 }
 
 function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[] {
@@ -516,7 +566,7 @@ function attachMatchIncludes(
   const out: StoredMatch & MatchIncludes = { ...match };
   if (include?.venue) {
     const venue = venuesById.get(match.venueId);
-    out.venue = venue ? { ...venue, sports: [...venue.sports], photos: [...venue.photos] } : null;
+    out.venue = venue ? venueOut(venue) : null;
   }
   if (include?.teams) {
     out.teams = findMatchTeams(match.id).map((mt) => {
@@ -815,9 +865,12 @@ const prisma: MockClient = {
         lat?: number | null;
         lng?: number | null;
         photos?: string[];
+        comunaId?: string | null;
         ownerId: string;
       };
-    }): Promise<StoredVenue> {
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes> {
+      assertVenueComunaFk(args.data.comunaId);
       venueCounter += 1;
       const createdAt = new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
       const venue: StoredVenue = {
@@ -831,22 +884,24 @@ const prisma: MockClient = {
         photos: args.data.photos ?? [],
         archived: false,
         ownerId: args.data.ownerId,
+        comunaId: args.data.comunaId ?? null,
         createdAt,
         updatedAt: createdAt,
       };
       venuesById.set(venue.id, venue);
-      return { ...venue };
+      return venueOut(venue, args.include);
     },
-    async findUnique(args: { where: { id: string } }): Promise<StoredVenue | null> {
+    async findUnique(args: { where: { id: string }; include?: VenueIncludeArgs }): Promise<VenueWithIncludes | null> {
       const venue = venuesById.get(args.where.id);
-      return venue ? { ...venue, sports: [...venue.sports], photos: [...venue.photos] } : null;
+      return venue ? venueOut(venue, args.include) : null;
     },
     async findMany(args: {
       where?: Record<string, unknown>;
       orderBy?: object;
+      include?: VenueIncludeArgs;
       skip?: number;
       take?: number;
-    }): Promise<StoredVenue[]> {
+    }): Promise<VenueWithIncludes[]> {
       let venues = filterVenues(args.where);
       // El servicio solo usa orderBy { createdAt: 'desc' } (contrato congelado).
       venues.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -857,16 +912,21 @@ const prisma: MockClient = {
       } else {
         venues = venues.slice(skip);
       }
-      return venues.map((venue) => ({ ...venue, sports: [...venue.sports], photos: [...venue.photos] }));
+      return venues.map((venue) => venueOut(venue, args.include));
     },
-    async update(args: { where: { id: string }; data: Partial<StoredVenue> }): Promise<StoredVenue> {
+    async update(args: {
+      where: { id: string };
+      data: Partial<StoredVenue>;
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes> {
       const venue = venuesById.get(args.where.id);
       if (!venue) {
         throw recordNotFoundError();
       }
+      assertVenueComunaFk(args.data.comunaId);
       Object.assign(venue, args.data);
       venue.updatedAt = FIXED_UPDATED_AT;
-      return { ...venue, sports: [...venue.sports], photos: [...venue.photos] };
+      return venueOut(venue, args.include);
     },
     async count(args: { where?: Record<string, unknown> }): Promise<number> {
       return filterVenues(args.where).length;
@@ -1267,9 +1327,11 @@ export function __seedVenue(overrides: {
   photos?: string[];
   archived?: boolean;
   ownerId: string;
+  comunaId?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }): StoredVenue {
+  assertVenueComunaFk(overrides.comunaId);
   venueCounter += 1;
   const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
   const venue: StoredVenue = {
@@ -1283,6 +1345,7 @@ export function __seedVenue(overrides: {
     photos: overrides.photos ?? [],
     archived: overrides.archived ?? false,
     ownerId: overrides.ownerId,
+    comunaId: overrides.comunaId ?? null,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
   };

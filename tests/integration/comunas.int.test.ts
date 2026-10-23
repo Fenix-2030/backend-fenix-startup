@@ -10,6 +10,7 @@ import {
   resetDatabase,
   type IntUser,
 } from './helpers/db';
+import { venueComunaMigration } from './helpers/migrations';
 
 /**
  * SCRUM-45 (SCRUM-41 · A) contra PostgreSQL 17 REAL:
@@ -126,6 +127,10 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
           const [{ db }] = await tx.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`;
           expect(db).toBe('fenix_test');
 
+          // DOWN en orden inverso: primero venue_comuna (SCRUM-47), que depende
+          // de "comunas" por FK; al final se re-aplica su UP.
+          const later = venueComunaMigration();
+          for (const stmt of later.down) await tx.$executeRawUnsafe(stmt);
           for (const stmt of down) await tx.$executeRawUnsafe(stmt);
           for (const table of ['comunas', 'user_comunas', 'team_comunas']) {
             expect(await tableExists(tx, table)).toBe(false);
@@ -135,6 +140,7 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
           for (const stmt of up) await tx.$executeRawUnsafe(stmt);
           expect(await countRows(tx, 'comunas')).toBe(52);
           expect(await countRows(tx, 'user_comunas')).toBe(0); // el DOWN pierde las elegidas
+          for (const stmt of later.up) await tx.$executeRawUnsafe(stmt);
 
           throw ROLLBACK;
         },
