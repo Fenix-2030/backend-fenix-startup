@@ -9,6 +9,7 @@ import {
   type IntUser,
 } from './helpers/db';
 import { venueComunaMigration } from './helpers/migrations';
+import { COMUNA_REQUIRED_ERROR } from '../../src/modules/venues/validation';
 
 /**
  * SCRUM-47 (SCRUM-41 · C) contra PostgreSQL 17 REAL:
@@ -199,7 +200,7 @@ describeIntegration('Canchas con comuna y canchas sugeridas para un equipo (SCRU
 
     const missing = await request(app).post('/api/venues').set('Authorization', bearerFor(captain)).send(body);
     expect(missing.status).toBe(400);
-    expect(missing.body.errors).toEqual([{ field: 'comunaId', message: 'Elegí la comuna de la cancha' }]);
+    expect(missing.body.errors).toEqual([{ field: 'comunaId', message: COMUNA_REQUIRED_ERROR }]);
 
     const unknown = await request(app)
       .post('/api/venues')

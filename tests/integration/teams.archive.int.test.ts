@@ -11,6 +11,7 @@ import {
   type IntUser,
   type IntWorld,
 } from './helpers/db';
+import { TEAM_HAS_UPCOMING_MATCHES_MESSAGE } from '../../src/modules/teams/service';
 
 /**
  * SCRUM-43: archivar un equipo vs sus partidos, contra PostgreSQL REAL.
@@ -22,7 +23,7 @@ import {
  *   secuencia serial de las dos operaciones.
  */
 const ITERATIONS = 20;
-const UPCOMING_MESSAGE = 'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
+const UPCOMING_MESSAGE = TEAM_HAS_UPCOMING_MATCHES_MESSAGE;
 const FUTURE_START = '2030-01-15T18:00:00.000Z';
 const FUTURE_END = '2030-01-15T19:00:00.000Z';
 const PAST_START = new Date('2020-01-15T18:00:00.000Z');

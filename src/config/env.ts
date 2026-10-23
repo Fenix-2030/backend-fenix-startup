@@ -59,10 +59,10 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 
   const jwtSecret = source.JWT_SECRET?.trim();
   if (!jwtSecret) {
-    throw new Error('JWT_SECRET es obligatorio (generá un valor largo y aleatorio)');
+    throw new Error('JWT_SECRET es obligatorio (genera un valor largo y aleatorio)');
   }
   if (jwtSecret.length < 32) {
-    throw new Error('JWT_SECRET debe tener al menos 32 caracteres (generá uno largo y aleatorio)');
+    throw new Error('JWT_SECRET debe tener al menos 32 caracteres (genera uno largo y aleatorio)');
   }
 
   const nodeEnv = source.NODE_ENV?.trim() || 'development';

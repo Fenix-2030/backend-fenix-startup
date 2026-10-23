@@ -19,8 +19,10 @@ import {
   __transactionOptions,
   prisma as mockPrisma,
 } from '../../helpers/prismaMock';
+import { TEAM_HAS_UPCOMING_MATCHES_MESSAGE } from '../../../src/modules/teams/service';
+import { SERVICE_BUSY_MESSAGE } from '../../../src/utils/prismaErrors';
 
-const UPCOMING_MESSAGE = 'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
+const UPCOMING_MESSAGE = TEAM_HAS_UPCOMING_MATCHES_MESSAGE;
 const PAST_START = new Date('2020-01-15T18:00:00.000Z');
 
 /** SCRUM-43: archivar un equipo y su efecto sobre los partidos (mock de Prisma). */
@@ -164,6 +166,6 @@ describe('DELETE /api/teams/:teamId — partidos del equipo (SCRUM-43)', () => {
     const res = await archiveA();
 
     expect(res.status).toBe(503);
-    expect(res.body).toEqual({ status: 'error', message: 'Servicio ocupado, reintentá en unos segundos' });
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
   });
 });

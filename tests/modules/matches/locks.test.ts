@@ -21,6 +21,8 @@ import {
   __transactionOptions,
   prisma as mockPrisma,
 } from '../../helpers/prismaMock';
+import { SELF_PROPOSAL_MESSAGE } from '../../../src/modules/matches/service';
+import { SERVICE_BUSY_MESSAGE } from '../../../src/utils/prismaErrors';
 
 const TX_OPTS = { maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS };
 
@@ -99,7 +101,7 @@ describe('SCRUM-43: locks de equipos en partidos', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.errors).toEqual([
-        { field: 'rivalTeamId', message: 'No podés proponer un partido a un equipo que capitaneás' },
+        { field: 'rivalTeamId', message: SELF_PROPOSAL_MESSAGE },
       ]);
       expect(__storedMatches()).toHaveLength(0);
     });
@@ -176,7 +178,7 @@ describe('SCRUM-43: locks de equipos en partidos', () => {
         .set('Authorization', bearer(actors.rivalCaptain));
 
       expect(res.status).toBe(503);
-      expect(res.body.message).toBe('Servicio ocupado, reintentá en unos segundos');
+      expect(res.body.message).toBe(SERVICE_BUSY_MESSAGE);
     });
   });
 });

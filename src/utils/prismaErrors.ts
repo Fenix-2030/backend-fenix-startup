@@ -14,7 +14,7 @@ import { ApiError } from './httpError';
  *   consultas del ORM → UnknownRequestError cuyo message incluye
  *   `code: "55P03"`.
  */
-export const SERVICE_BUSY_MESSAGE = 'Servicio ocupado, reintentá en unos segundos';
+export const SERVICE_BUSY_MESSAGE = 'Servicio ocupado, intenta de nuevo en unos segundos';
 
 /** Código de Prisma para "Transaction API error" (timeout / maxWait / tx cerrada). */
 export const PRISMA_TRANSACTION_ERROR_CODE = 'P2028';

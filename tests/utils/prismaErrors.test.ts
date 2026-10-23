@@ -55,6 +55,6 @@ describe('errorHandler + P2028', () => {
   it('responde 503 con el envelope estándar y sin stack', async () => {
     const res = await request(app).get('/busy');
     expect(res.status).toBe(503);
-    expect(res.body).toEqual({ status: 'error', message: 'Servicio ocupado, reintentá en unos segundos' });
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
   });
 });

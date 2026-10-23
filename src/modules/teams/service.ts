@@ -26,15 +26,15 @@ export const RIVALS_NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede buscar rivales
 const MEMBER_NOT_FOUND_MESSAGE = 'El usuario no es miembro del equipo';
 const EMAIL_NOT_REGISTERED_MESSAGE = 'No existe un usuario registrado con ese email';
 const ALREADY_MEMBER_MESSAGE = 'El usuario ya es miembro del equipo';
-const CAPTAIN_SELF_MESSAGE = 'Transferí la capitanía o eliminá el equipo';
+export const CAPTAIN_SELF_MESSAGE = 'Transfiere la capitanía o elimina el equipo';
 export const CAPTAIN_TRANSFER_CONFLICT_MESSAGE =
-  'Otra transferencia de capitanía está en curso; recargá e intentá de nuevo';
+  'Otra transferencia de capitanía está en curso; recarga e intenta de nuevo';
 export const CAPTAIN_ONLY_BY_TRANSFER_MESSAGE =
-  'La capitanía solo cambia por transferencia: promové a otro miembro a capitán';
+  'La capitanía solo cambia por transferencia: promueve a otro miembro a capitán';
 export const CANNOT_REMOVE_CAPTAIN_MESSAGE =
-  'No se puede quitar al capitán del equipo; recargá e intentá de nuevo';
+  'No se puede quitar al capitán del equipo; recarga e intenta de nuevo';
 export const TEAM_HAS_UPCOMING_MATCHES_MESSAGE =
-  'El equipo tiene partidos confirmados próximos. Cancélalos (o pedile al organizador que los cancele) antes de archivarlo.';
+  'El equipo tiene partidos confirmados próximos. Cancélalos (o pídele al organizador que los cancele) antes de archivarlo.';
 /** Nombre del índice único parcial (migración 20261022090000_unique_team_captain). */
 const CAPTAIN_INDEX_NAME = 'team_members_one_captain_per_team';
 

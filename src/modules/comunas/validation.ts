@@ -17,7 +17,7 @@ export const COMUNA_ID_PATTERN = /^[a-z0-9-]{1,64}$/;
 const COMUNA_ID_REFLECT_MAX_LENGTH = 64;
 
 export const COMUNAS_FIELD = 'comunaIds';
-export const COMUNAS_COUNT_ERROR = 'Elegí entre 1 y 5 comunas';
+export const COMUNAS_COUNT_ERROR = 'Elige entre 1 y 5 comunas';
 export const COMUNAS_DUPLICATE_ERROR = 'Hay comunas repetidas';
 export const COMUNA_INVALID_ERROR = 'Comuna inválida';
 

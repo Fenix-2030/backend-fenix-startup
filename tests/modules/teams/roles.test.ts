@@ -7,6 +7,7 @@ import {
   type TestUser,
 } from '../../helpers/teamsTestUtils';
 import { __resetMockPrisma } from '../../helpers/prismaMock';
+import { CAPTAIN_SELF_MESSAGE } from '../../../src/modules/teams/service';
 
 describe('PATCH /api/teams/:teamId/members/:userId (SCRUM-15, AC-08)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -68,7 +69,7 @@ describe('PATCH /api/teams/:teamId/members/:userId (SCRUM-15, AC-08)', () => {
     expect(res.status).toBe(409);
     expect(res.body).toEqual({
       status: 'error',
-      message: 'Transferí la capitanía o eliminá el equipo',
+      message: CAPTAIN_SELF_MESSAGE,
     });
   });
 
