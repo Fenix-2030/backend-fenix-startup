@@ -96,6 +96,23 @@ describe('loadEnv', () => {
     },
   );
 
+  it.each([
+    ['https://App.Fenix.com', 'https://app.fenix.com'],
+    ['https://app.fenix.com/', 'https://app.fenix.com'],
+    ['https://app.fenix.com:443', 'https://app.fenix.com'],
+    ['http://localhost:5173', 'http://localhost:5173'],
+    ['https://fénix.cl', 'https://xn--fnix-bpa.cl'],
+  ])('CORS_ORIGINS se normaliza al origin del navegador: %s → %s (review SCRUM-25 O2)', (raw, expected) => {
+    expect(loadEnv({ ...validSource, CORS_ORIGINS: raw }).CORS_ORIGINS).toEqual([expected]);
+  });
+
+  it.each(['https://app.fenix.com/login', 'https://app.fenix.com?x=1', 'https://app.fenix.com#h', 'https://u:p@app.fenix.com'])(
+    'CORS_ORIGINS con path/query/hash/credenciales lanza error: %s',
+    (origin) => {
+      expect(() => loadEnv({ ...validSource, CORS_ORIGINS: origin })).toThrow(/CORS_ORIGINS inválida/);
+    },
+  );
+
   it('COOKIE_SECURE: deriva de NODE_ENV=production y permite override explícito', () => {
     expect(loadEnv(validSource).COOKIE_SECURE).toBe(false);
     expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).COOKIE_SECURE).toBe(true);
