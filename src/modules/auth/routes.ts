@@ -7,7 +7,7 @@ import { validateLogin, validateRegister } from './validation';
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 10;
-const RATE_LIMIT_MESSAGE = 'Demasiados intentos, reintentá en un minuto';
+export const RATE_LIMIT_MESSAGE = 'Demasiados intentos, intenta de nuevo en un minuto';
 const INVALID_SESSION_MESSAGE = 'Sesión inválida o expirada';
 
 /** Rate limit 10 req/min por IP en login y register (instancias separadas por ruta). */

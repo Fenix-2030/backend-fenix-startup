@@ -10,6 +10,7 @@ import {
   __transactionOptions,
 } from '../../helpers/prismaMock';
 import { TX_OPTIONS } from '../../../src/config/transactions';
+import { COMUNAS_COUNT_ERROR } from '../../../src/modules/comunas/validation';
 
 describe('GET /api/users/me y PUT /api/users/me/comunas (SCRUM-45)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -141,6 +142,6 @@ describe('GET /api/users/me y PUT /api/users/me/comunas (SCRUM-45)', () => {
   it('PUT sin body / sin comunaIds → 400', async () => {
     const res = await request(app).put('/api/users/me/comunas').set('Authorization', bearer(user)).send({});
     expect(res.status).toBe(400);
-    expect(res.body.errors).toEqual([{ field: 'comunaIds', message: 'Elegí entre 1 y 5 comunas' }]);
+    expect(res.body.errors).toEqual([{ field: 'comunaIds', message: COMUNAS_COUNT_ERROR }]);
   });
 });

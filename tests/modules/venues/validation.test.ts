@@ -1,4 +1,5 @@
 import {
+  EMPTY_UPDATE_ERROR,
   validateCreateVenue,
   validateListVenuesQuery,
   validateUpdateVenue,
@@ -89,7 +90,7 @@ describe('validateUpdateVenue (SCRUM-16, unit)', () => {
     const { errors, value } = validateUpdateVenue({});
     expect(value).toBeNull();
     expect(errors).toEqual([
-      { field: 'body', message: 'Debés enviar al menos un campo para actualizar' },
+      { field: 'body', message: EMPTY_UPDATE_ERROR },
     ]);
   });
 

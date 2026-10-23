@@ -9,6 +9,7 @@ import {
   __storedVenueById,
   __storedVenues,
 } from '../../helpers/prismaMock';
+import { COMUNA_REQUIRED_ERROR } from '../../../src/modules/venues/validation';
 
 /**
  * SCRUM-47 (SCRUM-41 · C): comuna del catálogo en las canchas.
@@ -42,9 +43,9 @@ describe('POST /api/venues con comunaId (SCRUM-47, AC-C2)', () => {
   });
 
   it.each([
-    { desc: 'comunaId ausente', comunaId: undefined, message: 'Elegí la comuna de la cancha' },
-    { desc: 'comunaId null', comunaId: null, message: 'Elegí la comuna de la cancha' },
-    { desc: 'comunaId vacío', comunaId: '', message: 'Elegí la comuna de la cancha' },
+    { desc: 'comunaId ausente', comunaId: undefined, message: COMUNA_REQUIRED_ERROR },
+    { desc: 'comunaId null', comunaId: null, message: COMUNA_REQUIRED_ERROR },
+    { desc: 'comunaId vacío', comunaId: '', message: COMUNA_REQUIRED_ERROR },
     { desc: 'comunaId inexistente (se refleja: forma de slug)', comunaId: 'atlantida', message: 'Comuna inválida: atlantida' },
     { desc: 'comunaId número', comunaId: 42, message: 'Comuna inválida' },
     { desc: 'comunaId array', comunaId: ['nunoa'], message: 'Comuna inválida' },
@@ -111,8 +112,8 @@ describe('PATCH /api/venues/:id con comunaId (SCRUM-47)', () => {
   });
 
   it.each([
-    { desc: 'null (la comuna no se puede quitar)', comunaId: null, message: 'Elegí la comuna de la cancha' },
-    { desc: 'vacío', comunaId: '', message: 'Elegí la comuna de la cancha' },
+    { desc: 'null (la comuna no se puede quitar)', comunaId: null, message: COMUNA_REQUIRED_ERROR },
+    { desc: 'vacío', comunaId: '', message: COMUNA_REQUIRED_ERROR },
     { desc: 'no-string', comunaId: 7, message: 'Comuna inválida' },
     { desc: 'forma inválida', comunaId: 'Ñuñoa', message: 'Comuna inválida' },
   ])('400 sin tocar la fila — $desc', async ({ comunaId, message }) => {

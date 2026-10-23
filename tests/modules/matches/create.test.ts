@@ -18,6 +18,7 @@ import {
   __storedMatches,
   __storedMatchTeams,
 } from '../../helpers/prismaMock';
+import { SELF_PROPOSAL_MESSAGE } from '../../../src/modules/matches/service';
 
 describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -288,7 +289,7 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     expect(res.status).toBe(400);
     expect(res.body.message).toBe('Datos de partido inválidos');
     expect(res.body.errors).toEqual([
-      { field: 'rivalTeamId', message: 'No podés proponer un partido a un equipo que capitaneás' },
+      { field: 'rivalTeamId', message: SELF_PROPOSAL_MESSAGE },
     ]);
     expectNoRows();
   });

@@ -13,6 +13,7 @@ import {
   __storedTeamMembers,
   prisma,
 } from '../../helpers/prismaMock';
+import { CANNOT_REMOVE_CAPTAIN_MESSAGE, CAPTAIN_ONLY_BY_TRANSFER_MESSAGE, CAPTAIN_TRANSFER_CONFLICT_MESSAGE } from '../../../src/modules/teams/service';
 
 /**
  * SCRUM-31: integridad de capitanía bajo concurrencia. El mock no tiene
@@ -30,10 +31,10 @@ function prismaError(code: 'P2002' | 'P2025', target?: unknown): Error {
   return error;
 }
 
-const TRANSFER_CONFLICT = 'Otra transferencia de capitanía está en curso; recargá e intentá de nuevo';
+const TRANSFER_CONFLICT = CAPTAIN_TRANSFER_CONFLICT_MESSAGE;
 const MEMBER_NOT_FOUND = 'El usuario no es miembro del equipo';
-const ONLY_BY_TRANSFER = 'La capitanía solo cambia por transferencia: promové a otro miembro a capitán';
-const CANNOT_REMOVE_CAPTAIN = 'No se puede quitar al capitán del equipo; recargá e intentá de nuevo';
+const ONLY_BY_TRANSFER = CAPTAIN_ONLY_BY_TRANSFER_MESSAGE;
+const CANNOT_REMOVE_CAPTAIN = CANNOT_REMOVE_CAPTAIN_MESSAGE;
 const NOT_CAPTAIN = 'Solo el capitán puede realizar esta acción';
 
 describe('Teams — concurrencia de capitanía y membresías (SCRUM-31)', () => {

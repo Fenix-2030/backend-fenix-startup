@@ -70,13 +70,13 @@ export const LNG_ERROR = 'lng debe ser un número entre -180 y 180';
 export const LAT_LNG_TOGETHER_ERROR = 'lat y lng deben enviarse juntos o ninguno';
 export const PHOTOS_ERROR =
   'photos debe ser un array de hasta 5 URLs http(s) de hasta 2048 caracteres';
-export const EMPTY_UPDATE_ERROR = 'Debés enviar al menos un campo para actualizar';
+export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
 export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
 export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
 export const OFFSET_QUERY_ERROR = 'offset debe ser un entero mayor o igual a 0';
 export const CITY_QUERY_ERROR = 'city debe ser un texto';
 export const COMUNA_ID_FIELD = 'comunaId';
-export const COMUNA_REQUIRED_ERROR = 'Elegí la comuna de la cancha';
+export const COMUNA_REQUIRED_ERROR = 'Elige la comuna de la cancha';
 export const FOR_TEAM_ID_QUERY_ERROR = 'forTeamId debe ser un id de equipo válido';
 
 /** Mensajes de envelope (los usan rutas y servicio). */
@@ -160,7 +160,7 @@ function validateLng(raw: unknown): { errors: FieldError[]; value: number | null
 }
 
 /**
- * comunaId (SCRUM-47) en body: ausente, `null` o '' → "Elegí la comuna de la
+ * comunaId (SCRUM-47) en body: ausente, `null` o '' → "Elige la comuna de la
  * cancha" (en el PATCH `null` tampoco se permite: la comuna no se puede
  * quitar); no-string o sin forma de slug → "Comuna inválida" (el id se
  * refleja solo si cumple `^[a-z0-9-]{1,64}$`, ver comunaInvalidMessage).

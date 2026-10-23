@@ -26,7 +26,7 @@ export const NOT_PENDING_MESSAGE = 'El partido ya no está pendiente de respuest
 export const LEGACY_MATCH_MESSAGE = 'El partido no tiene un equipo rival asignado';
 export const ARCHIVED_TEAM_MESSAGE = 'Uno de los equipos está archivado';
 export const NOT_CANCELLABLE_MESSAGE = 'El partido no se puede cancelar en este estado';
-export const SELF_PROPOSAL_MESSAGE = 'No podés proponer un partido a un equipo que capitaneás';
+export const SELF_PROPOSAL_MESSAGE = 'No puedes proponer un partido a un equipo que capitaneas';
 export const SPORT_MISMATCH_MESSAGE =
   'El deporte debe coincidir con el de ambos equipos y estar admitido por la cancha';
 const MATCH_INVALID_MESSAGE = 'Datos de partido inválidos';

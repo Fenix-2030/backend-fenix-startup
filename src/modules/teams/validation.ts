@@ -53,7 +53,7 @@ export const SPORT_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"'
 export const LOGO_URL_ERROR = 'logoUrl debe ser una URL http(s) de hasta 2048 caracteres';
 export const EMAIL_ERROR = 'El email es inválido';
 export const ROLE_ERROR = 'El rol debe ser "capitan" o "jugador"';
-export const EMPTY_UPDATE_ERROR = 'Debés enviar al menos un campo para actualizar';
+export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
 
 function asRecord(body: unknown): Record<string, unknown> {
   return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};

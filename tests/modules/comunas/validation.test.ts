@@ -1,5 +1,6 @@
 import {
   COMUNA_INVALID_ERROR,
+  COMUNAS_COUNT_ERROR,
   comunaInvalidMessage,
   validateComunaIds,
   validateOptionalComunaIds,
@@ -28,7 +29,7 @@ describe('comunas/validation (SCRUM-45, wire-contract punto 2)', () => {
 
   it('undefined/objeto/número → mensaje de cantidad', () => {
     for (const value of [undefined, {}, 3]) {
-      expect(validateComunaIds(value).errors).toEqual([{ field: 'comunaIds', message: 'Elegí entre 1 y 5 comunas' }]);
+      expect(validateComunaIds(value).errors).toEqual([{ field: 'comunaIds', message: COMUNAS_COUNT_ERROR }]);
     }
   });
 
@@ -64,7 +65,7 @@ describe('comunas/validation (SCRUM-45, wire-contract punto 2)', () => {
 
     it('null cuenta como enviado y es inválido', () => {
       expect(validateOptionalComunaIds(null)).toEqual({
-        errors: [{ field: 'comunaIds', message: 'Elegí entre 1 y 5 comunas' }],
+        errors: [{ field: 'comunaIds', message: COMUNAS_COUNT_ERROR }],
         present: true,
         value: null,
       });

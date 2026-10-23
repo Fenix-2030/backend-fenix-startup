@@ -9,6 +9,7 @@ import {
   getSetCookieHeader,
 } from '../../helpers/authTestUtils';
 import { __resetMockPrisma } from '../../helpers/prismaMock';
+import { RATE_LIMIT_MESSAGE } from '../../../src/modules/auth/routes';
 
 describe('POST /api/auth/login', () => {
   beforeEach(() => {
@@ -92,7 +93,7 @@ describe('POST /api/auth/login', () => {
     expect(eleventh.status).toBe(429);
     expect(eleventh.body).toEqual({
       status: 'error',
-      message: 'Demasiados intentos, reintentá en un minuto',
+      message: RATE_LIMIT_MESSAGE,
     });
   }, 15000);
 
