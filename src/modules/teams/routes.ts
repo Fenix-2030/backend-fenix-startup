@@ -7,12 +7,14 @@ import {
   validateAddMember,
   validateChangeRole,
   validateCreateTeam,
+  validateRivalsQuery,
   validateUpdateTeam,
 } from './validation';
 
 const TEAM_INVALID_MESSAGE = 'Datos de equipo inválidos';
 const MEMBERSHIP_INVALID_MESSAGE = 'Datos de membresía inválidos';
 const INVALID_TEAM_ID_MESSAGE = 'El id del equipo es inválido';
+const RIVALS_QUERY_INVALID_MESSAGE = 'Parámetros de búsqueda inválidos';
 
 /** Los ids de equipo son cuids generados por Prisma; esto rechaza basura obvia. */
 const TEAM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -71,6 +73,18 @@ export function teamsRouter(options: TeamsRouterOptions): Router {
     const teamId = parseTeamId(req.params.teamId);
     const detail = await service.getDetail(authenticatedUserId(req), teamId);
     res.status(200).json({ status: 'success', data: detail });
+  }));
+
+  // 3b. GET /teams/:teamId/rivals?q=&limit=&offset= — rivales sugeridos por
+  //     afinidad de comunas (solo capitán; SCRUM-46) → 200 { teams, total, limit, offset, teamHasComunas }
+  router.get('/:teamId/rivals', asyncHandler(async (req: Request, res: Response) => {
+    const teamId = parseTeamId(req.params.teamId);
+    const { errors, value } = validateRivalsQuery(req.query);
+    if (value === null) {
+      throw new ApiError(400, RIVALS_QUERY_INVALID_MESSAGE, errors);
+    }
+    const result = await service.searchRivals(authenticatedUserId(req), teamId, value);
+    res.status(200).json({ status: 'success', data: result });
   }));
 
   // 4. PATCH /teams/:teamId — editar (solo capitán) → 200 TeamDetail

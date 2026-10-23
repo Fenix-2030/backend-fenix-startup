@@ -3,22 +3,26 @@ import { TX_OPTIONS } from '../../config/transactions';
 import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
+import { findRivals } from './rivalsRepository';
 import {
   toMemberView,
+  toRivalView,
   toTeamDetail,
   toTeamSummary,
   type MemberView,
+  type RivalsPageView,
   type TeamDetailView,
   type TeamMemberRow,
   type TeamRow,
   type TeamSummaryView,
 } from './serialization';
-import type { CreateTeamInput, MemberRole, UpdateTeamInput } from './validation';
+import type { CreateTeamInput, MemberRole, RivalsQueryInput, UpdateTeamInput } from './validation';
 
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
 /** Mismo message que el 400 de validación de routes.ts (comuna inexistente en el catálogo). */
 const TEAM_INVALID_MESSAGE = 'Datos de equipo inválidos';
 const NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede realizar esta acción';
+export const RIVALS_NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede buscar rivales';
 const MEMBER_NOT_FOUND_MESSAGE = 'El usuario no es miembro del equipo';
 const EMAIL_NOT_REGISTERED_MESSAGE = 'No existe un usuario registrado con ese email';
 const ALREADY_MEMBER_MESSAGE = 'El usuario ya es miembro del equipo';
@@ -195,6 +199,48 @@ export class TeamsService {
       });
       await tx.team.update({ where: { id: teamId }, data: { archived: true } });
     }, TX_OPTIONS);
+  }
+
+  /**
+   * Rivales sugeridos para `teamId` (SCRUM-46). Authz: 404 si el equipo no
+   * existe, está archivado o no soy miembro (mismo mensaje, sin leak); 403 si
+   * soy miembro pero no capitán. Candidatos, orden, búsqueda, paginación y
+   * `total` se resuelven en SQL (rivalsRepository); las comunas de la página
+   * se cargan en UNA consulta extra (sin N+1). Solo datos públicos del rival.
+   */
+  async searchRivals(userId: string, teamId: string, query: RivalsQueryInput): Promise<RivalsPageView> {
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    });
+    if (!membership) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    const team = await prisma.team.findUnique({ where: { id: teamId } });
+    if (!team || team.archived) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    if (membership.role !== 'capitan') {
+      throw new ApiError(403, RIVALS_NOT_CAPTAIN_MESSAGE);
+    }
+    const page = await findRivals({
+      teamId,
+      userId,
+      sport: team.sport,
+      search: query.search,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    const comunasByTeam = await teamsComunas(
+      prisma,
+      page.rows.map((row) => row.id),
+    );
+    return {
+      teams: page.rows.map((row) => toRivalView(row, comunasByTeam.get(row.id) ?? [])),
+      total: page.total,
+      limit: query.limit,
+      offset: query.offset,
+      teamHasComunas: page.teamHasComunas,
+    };
   }
 
   /** Agrega como jugador a un usuario YA registrado (resuelto por email). */

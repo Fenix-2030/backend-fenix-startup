@@ -195,3 +195,76 @@ export function validateChangeRole(body: unknown): ValidationResult<ChangeRoleIn
   }
   return { errors: [], value: { role: role.value } };
 }
+
+/** SCRUM-46: query de GET /teams/:teamId/rivals (`q`, `limit`, `offset`). */
+export interface RivalsQueryInput {
+  search: string | null;
+  limit: number;
+  offset: number;
+}
+
+export const RIVALS_Q_MIN_LENGTH = 2;
+export const RIVALS_Q_MAX_LENGTH = 60;
+export const RIVALS_LIMIT_DEFAULT = 20;
+export const RIVALS_LIMIT_MAX = 50;
+/** Tope técnico de `offset` (int4 de Postgres): evita enviar enteros fuera de rango a SQL. */
+export const RIVALS_OFFSET_MAX = 2_147_483_647;
+
+export const RIVALS_Q_ERROR = 'La búsqueda debe tener entre 2 y 60 caracteres';
+export const RIVALS_LIMIT_ERROR = 'limit debe ser un entero entre 1 y 50';
+export const RIVALS_OFFSET_ERROR = 'offset debe ser un entero mayor o igual a 0';
+
+const NON_NEGATIVE_INTEGER_PATTERN = /^\d{1,10}$/;
+
+/** Entero no negativo en forma decimal estricta; `undefined` si el valor no lo es (arrays, "1.5", "-1", "abc"). */
+function parseNonNegativeInteger(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !NON_NEGATIVE_INTEGER_PATTERN.test(raw)) {
+    return undefined;
+  }
+  return Number(raw);
+}
+
+/**
+ * `q` opcional: si viene se le hace trim y debe quedar con 2..60 caracteres
+ * (`q=` o solo espacios → 400). `limit` 1..50 (default 20) y `offset` ≥ 0
+ * (default 0). Se reportan TODOS los campos inválidos.
+ */
+export function validateRivalsQuery(query: unknown): ValidationResult<RivalsQueryInput> {
+  const record = asRecord(query);
+  const errors: FieldError[] = [];
+
+  let search: string | null = null;
+  if (record.q !== undefined) {
+    const q = typeof record.q === 'string' ? record.q.trim() : null;
+    if (q === null || q.length < RIVALS_Q_MIN_LENGTH || q.length > RIVALS_Q_MAX_LENGTH) {
+      errors.push({ field: 'q', message: RIVALS_Q_ERROR });
+    } else {
+      search = q;
+    }
+  }
+
+  let limit = RIVALS_LIMIT_DEFAULT;
+  if (record.limit !== undefined) {
+    const parsed = parseNonNegativeInteger(record.limit);
+    if (parsed === undefined || parsed < 1 || parsed > RIVALS_LIMIT_MAX) {
+      errors.push({ field: 'limit', message: RIVALS_LIMIT_ERROR });
+    } else {
+      limit = parsed;
+    }
+  }
+
+  let offset = 0;
+  if (record.offset !== undefined) {
+    const parsed = parseNonNegativeInteger(record.offset);
+    if (parsed === undefined || parsed > RIVALS_OFFSET_MAX) {
+      errors.push({ field: 'offset', message: RIVALS_OFFSET_ERROR });
+    } else {
+      offset = parsed;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { errors, value: null };
+  }
+  return { errors: [], value: { search, limit, offset } };
+}
