@@ -9,11 +9,12 @@ export const VALID_PASSWORD = 'password123';
 export const VALID_NOMBRE = 'Capitán Fénix';
 
 /** App de test con secreto JWT fijo y CORS de dev. Limiter fresco por instancia. */
-export function createTestApp(options: { cookieSecure?: boolean } = {}): Express {
+export function createTestApp(options: { cookieSecure?: boolean; trustProxy?: number } = {}): Express {
   return createApp({
     jwtSecret: TEST_JWT_SECRET,
     cookieSecure: options.cookieSecure ?? false,
     corsOrigins: ['http://localhost:5173'],
+    trustProxy: options.trustProxy,
   });
 }
 
