@@ -76,6 +76,14 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const nodeEnv = source.NODE_ENV?.trim() || 'development';
 
   const corsOriginsRaw = source.CORS_ORIGINS?.trim();
+  // SCRUM-52: en producción el default de desarrollo dejaría al frontend real
+  // bloqueado por CORS/CSRF con una release que "parece" sana. Mejor fallar: el
+  // Procfile corre loadEnv() en la fase release, así que Heroku no activa la versión.
+  if (nodeEnv === 'production' && !corsOriginsRaw) {
+    throw new Error(
+      'CORS_ORIGINS es obligatoria en producción (ej: https://fenix-frontend.herokuapp.com)',
+    );
+  }
   const corsOrigins = corsOriginsRaw
     ? corsOriginsRaw
         .split(',')

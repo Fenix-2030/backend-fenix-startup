@@ -9,10 +9,11 @@ no los deja (están tomados), usa los que te asigne y ajusta los comandos.
 - Heroku instala dependencias, corre `npm run build` (`prisma generate && tsc`) y poda las
   devDependencies. Por eso `prisma` está en `dependencies`: la fase release lo necesita.
 - `Procfile`:
-  - `release: npx prisma migrate deploy` aplica migraciones **antes** de activar la versión nueva.
-    Si una migración falla, Heroku no activa el release y sigue sirviendo el anterior.
-  - `web: node dist/index.js`.
-- La app falla al arrancar si falta `DATABASE_URL` o `JWT_SECRET`. Eso es intencional.
+  - `release:` primero valida la configuración (`loadEnv()`) y después corre
+    `prisma migrate deploy`, **antes** de activar la versión nueva. Si falta `DATABASE_URL`,
+    `JWT_SECRET` o (en producción) `CORS_ORIGINS`, o si una migración falla, Heroku no activa el
+    release y sigue sirviendo el anterior.
+  - `web: node dist/index.js` (vuelve a validar la configuración al arrancar).
 
 ## Precondiciones (una sola vez)
 
@@ -30,8 +31,8 @@ no los deja (están tomados), usa los que te asigne y ajusta los comandos.
      CORS_ORIGINS=https://fenix-frontend.herokuapp.com
    ```
 
-   - `CORS_ORIGINS` es el origen exacto del frontend, sin barra final. Si se omite, queda
-     `http://localhost:5173` y el frontend de prod no podrá llamar a la API.
+   - `CORS_ORIGINS` es el origen exacto del frontend, sin barra final. Es obligatoria con
+     `NODE_ENV=production`: sin ella el release falla (SCRUM-52).
    - `COOKIE_SECURE` no hace falta: con `NODE_ENV=production` la cookie de sesión ya sale
      `Secure; SameSite=None`.
    - Nunca pegues estos valores en Jira, PRs ni el chat.
@@ -54,7 +55,7 @@ scripts/smoke.sh https://fenix-backend.herokuapp.com https://fenix-frontend.hero
 ## Si algo falla
 
 - **Release falló** (`release command failed`): la versión anterior sigue activa. Revisa
-  `heroku releases:output -a fenix-backend` (normalmente es una migración o la conexión a RDS).
+  `heroku releases:output -a fenix-backend` (una variable faltante, una migración o la conexión a RDS).
 - **La app no arranca** (`H10 App crashed`): `heroku logs --tail -a fenix-backend`. Casi siempre
   es una variable faltante o mal escrita.
 - **Rollback de código**: `heroku releases:rollback vNN -a fenix-backend`. No revierte

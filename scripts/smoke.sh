@@ -28,6 +28,10 @@ code() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$@"; }
 
 check "health responde ok" "$(curl -s --max-time 20 "$API/api/health")" '{"status":"ok"}'
 check "rutas privadas piden sesión" "$(code "$API/api/teams")" "401"
+# Lee de la base (catálogo de comunas que carga una migración): detecta una conexión a RDS rota
+# o migraciones sin aplicar, que /api/health no ve.
+check "la API lee de la base (comunas)" \
+  "$(curl -s --max-time 20 "$API/api/comunas" | grep -c '"id":"nunoa"')" "1"
 check "origen ajeno no recibe CORS" \
   "$(curl -s -o /dev/null -D - --max-time 20 -X OPTIONS -H 'Origin: https://sitio-ajeno.example' \
       -H 'Access-Control-Request-Method: POST' "$API/api/auth/login" | grep -ci '^access-control-allow-origin')" "0"

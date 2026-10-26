@@ -6,8 +6,22 @@ const validSource = {
   DATABASE_URL: 'postgresql://user:pass@localhost:5432/fenix_dev',
   JWT_SECRET: VALID_JWT_SECRET,
 };
+/** Producción válida: CORS_ORIGINS es obligatoria con NODE_ENV=production (SCRUM-52). */
+const prodSource = { ...validSource, NODE_ENV: 'production', CORS_ORIGINS: 'https://fenix-frontend.herokuapp.com' };
 
 describe('loadEnv', () => {
+  it('en producción exige CORS_ORIGINS en vez de usar el default de desarrollo (SCRUM-52)', () => {
+    const sinCors: Record<string, string> = { ...prodSource };
+    delete sinCors.CORS_ORIGINS;
+    expect(() => loadEnv(sinCors)).toThrow(/CORS_ORIGINS es obligatoria en producción/);
+    expect(() => loadEnv({ ...sinCors, CORS_ORIGINS: '   ' })).toThrow(/CORS_ORIGINS es obligatoria en producción/);
+    expect(loadEnv(prodSource).CORS_ORIGINS).toEqual(['https://fenix-frontend.herokuapp.com']);
+  });
+
+  it('fuera de producción CORS_ORIGINS sigue siendo opcional (default de desarrollo)', () => {
+    expect(loadEnv({ ...validSource, NODE_ENV: 'test' }).CORS_ORIGINS).toEqual(['http://localhost:5173']);
+  });
+
   it('devuelve las vars parseadas cuando el source es válido', () => {
     const env = loadEnv(validSource);
     expect(env).toEqual({
@@ -23,8 +37,8 @@ describe('loadEnv', () => {
 
   it('TRUST_PROXY: 1 por defecto en producción, 0 en desarrollo, y override explícito (SCRUM-26)', () => {
     expect(loadEnv(validSource).TRUST_PROXY).toBe(0);
-    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).TRUST_PROXY).toBe(1);
-    expect(loadEnv({ ...validSource, NODE_ENV: 'production', TRUST_PROXY: '0' }).TRUST_PROXY).toBe(0);
+    expect(loadEnv(prodSource).TRUST_PROXY).toBe(1);
+    expect(loadEnv({ ...prodSource, TRUST_PROXY: '0' }).TRUST_PROXY).toBe(0);
     expect(loadEnv({ ...validSource, TRUST_PROXY: '2' }).TRUST_PROXY).toBe(2);
   });
 
@@ -88,7 +102,7 @@ describe('loadEnv', () => {
 
   it('NODE_ENV por defecto es "development"', () => {
     expect(loadEnv(validSource).NODE_ENV).toBe('development');
-    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).NODE_ENV).toBe('production');
+    expect(loadEnv(prodSource).NODE_ENV).toBe('production');
   });
 
   it('CORS_ORIGINS: parsea lista separada por coma, con trim y filtrando vacíos', () => {
@@ -127,9 +141,9 @@ describe('loadEnv', () => {
 
   it('COOKIE_SECURE: deriva de NODE_ENV=production y permite override explícito', () => {
     expect(loadEnv(validSource).COOKIE_SECURE).toBe(false);
-    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).COOKIE_SECURE).toBe(true);
+    expect(loadEnv(prodSource).COOKIE_SECURE).toBe(true);
     expect(
-      loadEnv({ ...validSource, NODE_ENV: 'production', COOKIE_SECURE: 'false' }).COOKIE_SECURE,
+      loadEnv({ ...prodSource, COOKIE_SECURE: 'false' }).COOKIE_SECURE,
     ).toBe(false);
     expect(
       loadEnv({ ...validSource, NODE_ENV: 'development', COOKIE_SECURE: 'true' }).COOKIE_SECURE,
