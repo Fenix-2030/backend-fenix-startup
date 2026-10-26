@@ -41,6 +41,12 @@ Los workflows piden las etiquetas `self-hosted`, `linux` y `fenix`.
 
 Más capacidad: repite el paso 2 en otra carpeta (`~/actions-runner-2`) con `--name wsl-fenix-2`.
 
+## Qué revisa cada repo
+
+- **Backend**: typecheck, lint, tests unitarios (cobertura ≥ 60 %), `npm audit` y, si existe el
+  secreto `TEST_DATABASE_URL`, tests de integración contra Postgres.
+- **Frontend**: lint (0 warnings), tests (cobertura ≥ 60 %), build (`tsc` + vite) y `npm audit`.
+
 ## Tests de integración (backend, opcional pero recomendado)
 
 Usan el Postgres 17 local de WSL con una base que **debe** llamarse `fenix_test`:
