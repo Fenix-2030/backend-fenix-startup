@@ -54,6 +54,16 @@ jobs:
       # Integración contra Postgres real (match-path, concurrencia). Corre solo
       # si el repo tiene el secreto TEST_DATABASE_URL apuntando a `fenix_test`
       # en el Postgres local del runner; el propio test rechaza otra base.
+      - name: Migraciones en la base de test
+        if: ${{ env.TEST_DATABASE_URL != '' }}
+        run: |
+          # Solo se permite una base llamada exactamente fenix_test.
+          db="${TEST_DATABASE_URL##*/}"; db="${db%%\?*}"
+          if [ "$db" != "fenix_test" ]; then
+            echo "TEST_DATABASE_URL debe apuntar a la base fenix_test (apunta a: $db)"; exit 1
+          fi
+          DATABASE_URL="$TEST_DATABASE_URL" npx prisma migrate deploy
+
       - name: Tests de integración (Postgres real)
         if: ${{ env.TEST_DATABASE_URL != '' }}
         run: npm run test:integration -- --ci
