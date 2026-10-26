@@ -110,6 +110,12 @@ export interface AppOptions {
   cookieSecure?: boolean;
   /** Secreto HS256. En prod lo valida loadEnv (fail-fast); acá es inyectable para tests. */
   jwtSecret?: string;
+  /**
+   * Saltos de proxy confiables (SCRUM-26). >0 → `app.set('trust proxy', n)`:
+   * req.ip (y por lo tanto el rate limit por IP) usa la IP del cliente que
+   * agrega el proxy, no la del proxy. Default 0 (sin proxy, dev y tests).
+   */
+  trustProxy?: number;
 }
 
 /**
@@ -119,6 +125,9 @@ export interface AppOptions {
  */
 export function createApp(options: AppOptions = {}): express.Express {
   const app = express();
+  if (options.trustProxy && options.trustProxy > 0) {
+    app.set('trust proxy', options.trustProxy);
+  }
   const corsOrigins = options.corsOrigins ?? [DEFAULT_CORS_ORIGIN];
 
   app.use(
