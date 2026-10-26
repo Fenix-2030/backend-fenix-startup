@@ -1,0 +1,59 @@
+# SCRUM-20 · CI del backend en runners self-hosted (WSL2).
+# Por decisión del proyecto NO se usan runners de GitHub: si no hay runner
+# en línea, el job queda en cola hasta que levantes uno (ver docs/CI.md).
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: typecheck · lint · test · audit
+    runs-on: [self-hosted, linux, fenix]
+    timeout-minutes: 20
+    env:
+      # Valores de relleno: los tests unitarios usan Prisma simulado y nunca
+      # se conectan; solo evitan que loadEnv falle al importar la app.
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci_sin_conexion
+      JWT_SECRET: ci-solo-para-tests-no-es-un-secreto-real-0123456789
+      TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests unitarios (cobertura ≥ 60 %)
+        run: npm test -- --ci
+
+      - name: npm audit (altas y críticas bloquean)
+        run: npm audit --audit-level=high
+
+      # Integración contra Postgres real (match-path, concurrencia). Corre solo
+      # si el repo tiene el secreto TEST_DATABASE_URL apuntando a `fenix_test`
+      # en el Postgres local del runner; el propio test rechaza otra base.
+      - name: Tests de integración (Postgres real)
+        if: ${{ env.TEST_DATABASE_URL != '' }}
+        run: npm run test:integration -- --ci

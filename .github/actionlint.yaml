@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # Etiqueta propia de los runners WSL de Fénix (docs/CI.md).
+  labels:
+    - fenix
