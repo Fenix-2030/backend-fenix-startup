@@ -8,6 +8,7 @@ const app = createApp({
   corsOrigins: env.CORS_ORIGINS,
   cookieSecure: env.COOKIE_SECURE,
   jwtSecret: env.JWT_SECRET,
+  trustProxy: env.TRUST_PROXY,
 });
 
 const server = app.listen(env.PORT, () => {

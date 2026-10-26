@@ -15,6 +15,14 @@ export interface Env {
    * frontend en otro dominio). Default: derivado de NODE_ENV=production.
    */
   COOKIE_SECURE: boolean;
+  /**
+   * Saltos de proxy confiables para `app.set('trust proxy', n)` (SCRUM-26).
+   * Detrás del router de Heroku es 1: req.ip pasa a ser la IP real del cliente
+   * (la que Heroku agrega a X-Forwarded-For) y el rate limit deja de ser un
+   * bucket global con la IP del proxy. 0 = no confiar en ningún proxy.
+   * Default: 1 si NODE_ENV=production, si no 0.
+   */
+  TRUST_PROXY: number;
 }
 
 const DEFAULT_PORT = 3000;
@@ -95,6 +103,16 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error('COOKIE_SECURE inválido: debe ser "true" o "false"');
   }
 
+  let trustProxy = nodeEnv === 'production' ? 1 : 0;
+  const trustProxyRaw = source.TRUST_PROXY?.trim();
+  if (trustProxyRaw) {
+    if (!/^\d{1,2}$/.test(trustProxyRaw) || Number(trustProxyRaw) > 10) {
+      // Nunca "true": confiar en todos los saltos deja falsificar la IP con X-Forwarded-For.
+      throw new Error('TRUST_PROXY inválido: debe ser un entero entre 0 y 10 (en Heroku, 1)');
+    }
+    trustProxy = Number(trustProxyRaw);
+  }
+
   return {
     PORT: port,
     DATABASE_URL: databaseUrl,
@@ -102,5 +120,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     NODE_ENV: nodeEnv,
     CORS_ORIGINS: normalizedCorsOrigins,
     COOKIE_SECURE: cookieSecure,
+    TRUST_PROXY: trustProxy,
   };
 }

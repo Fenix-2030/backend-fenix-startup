@@ -17,7 +17,19 @@ describe('loadEnv', () => {
       NODE_ENV: 'development',
       CORS_ORIGINS: ['http://localhost:5173'],
       COOKIE_SECURE: false,
+      TRUST_PROXY: 0,
     });
+  });
+
+  it('TRUST_PROXY: 1 por defecto en producción, 0 en desarrollo, y override explícito (SCRUM-26)', () => {
+    expect(loadEnv(validSource).TRUST_PROXY).toBe(0);
+    expect(loadEnv({ ...validSource, NODE_ENV: 'production' }).TRUST_PROXY).toBe(1);
+    expect(loadEnv({ ...validSource, NODE_ENV: 'production', TRUST_PROXY: '0' }).TRUST_PROXY).toBe(0);
+    expect(loadEnv({ ...validSource, TRUST_PROXY: '2' }).TRUST_PROXY).toBe(2);
+  });
+
+  it.each(['true', '-1', '1.5', '11', 'loopback'])('TRUST_PROXY inválido lanza error: %s', (value) => {
+    expect(() => loadEnv({ ...validSource, TRUST_PROXY: value })).toThrow(/TRUST_PROXY inválido/);
   });
 
   it('acepta el esquema postgres:// (alias de postgresql://)', () => {
