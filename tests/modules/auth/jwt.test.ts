@@ -33,7 +33,7 @@ describe('signAccessToken / signRefreshToken (unit)', () => {
 describe('verifyRefreshToken (unit)', () => {
   it('acepta un refresh válido y devuelve sus claims', () => {
     const token = signRefreshToken({ userId: 'user-7' }, SECRET);
-    expect(verifyRefreshToken(token, SECRET)).toEqual({ sub: 'user-7', type: 'refresh' });
+    expect(verifyRefreshToken(token, SECRET)).toEqual({ sub: 'user-7', type: 'refresh', iat: expect.any(Number) });
   });
 
   it.each([

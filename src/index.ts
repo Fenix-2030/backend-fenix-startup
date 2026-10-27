@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { createApp } from './app';
 import { loadEnv } from './config/env';
+import { createGoogleVerifier } from './modules/auth/google';
 import { prisma } from './config/prisma';
 
 const env = loadEnv();
@@ -9,6 +10,7 @@ const app = createApp({
   cookieSecure: env.COOKIE_SECURE,
   jwtSecret: env.JWT_SECRET,
   trustProxy: env.TRUST_PROXY,
+  googleVerifier: env.GOOGLE_CLIENT_ID ? createGoogleVerifier(env.GOOGLE_CLIENT_ID) : null,
 });
 
 const server = app.listen(env.PORT, () => {

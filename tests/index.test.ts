@@ -38,6 +38,8 @@ describe('src/index (bootstrap)', () => {
       corsOrigins: ['http://localhost:5173'],
       cookieSecure: false,
       jwtSecret: 'x'.repeat(32),
+      // SCRUM-14: sin GOOGLE_CLIENT_ID el login con Google queda desactivado.
+      googleVerifier: null,
     });
     expect(mockListen).toHaveBeenCalledTimes(1);
     expect(mockListen).toHaveBeenCalledWith(4321, expect.any(Function));

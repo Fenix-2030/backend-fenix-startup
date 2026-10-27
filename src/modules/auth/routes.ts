@@ -2,6 +2,7 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { rateLimit } from 'express-rate-limit';
 import { ApiError } from '../../utils/httpError';
 import { clearRefreshCookie, REFRESH_COOKIE_NAME, setRefreshCookie } from './cookies';
+import type { GoogleVerifier } from './google';
 import { AuthService, REGISTER_INVALID_MESSAGE } from './service';
 import { validateLogin, validateRegister } from './validation';
 
@@ -9,6 +10,8 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 10;
 export const RATE_LIMIT_MESSAGE = 'Demasiados intentos, intenta de nuevo en un minuto';
 const INVALID_SESSION_MESSAGE = 'Sesión inválida o expirada';
+export const GOOGLE_UNAVAILABLE_MESSAGE = 'El inicio de sesión con Google no está disponible por ahora.';
+const GOOGLE_BODY_MESSAGE = 'Falta la credencial de Google';
 
 /** Rate limit 10 req/min por IP en login y register (instancias separadas por ruta). */
 function createAuthRateLimiter() {
@@ -34,6 +37,8 @@ function asyncHandler(fn: AsyncRouteHandler): RequestHandler {
 export interface AuthRouterOptions {
   jwtSecret: string;
   cookieSecure: boolean;
+  /** SCRUM-14: null/ausente = GOOGLE_CLIENT_ID sin configurar → POST /google responde 503. */
+  googleVerifier?: GoogleVerifier | null;
 }
 
 export function authRouter(options: AuthRouterOptions): Router {
@@ -41,6 +46,7 @@ export function authRouter(options: AuthRouterOptions): Router {
   const service = new AuthService({ jwtSecret: options.jwtSecret });
   const registerLimiter = createAuthRateLimiter();
   const loginLimiter = createAuthRateLimiter();
+  const googleLimiter = createAuthRateLimiter();
 
   router.post('/register', registerLimiter, asyncHandler(async (req, res) => {
     const { errors, value } = validateRegister(req.body);
@@ -60,6 +66,21 @@ export function authRouter(options: AuthRouterOptions): Router {
     const { user, accessToken, refreshToken } = await service.login(value);
     setRefreshCookie(res, refreshToken, options.cookieSecure);
     res.status(200).json({ status: 'success', data: { user, accessToken } });
+  }));
+
+  // SCRUM-14 · "Continuar con Google": body { credential } = ID token de Google Identity Services.
+  router.post('/google', googleLimiter, asyncHandler(async (req, res) => {
+    if (!options.googleVerifier) {
+      throw new ApiError(503, GOOGLE_UNAVAILABLE_MESSAGE);
+    }
+    const credential: unknown = req.body?.credential;
+    if (typeof credential !== 'string' || credential.length < 20 || credential.length > 8192) {
+      throw new ApiError(400, GOOGLE_BODY_MESSAGE, [{ field: 'credential', message: GOOGLE_BODY_MESSAGE }]);
+    }
+    const identity = await options.googleVerifier(credential);
+    const { user, accessToken, refreshToken, isNewUser } = await service.loginWithGoogle(identity);
+    setRefreshCookie(res, refreshToken, options.cookieSecure);
+    res.status(isNewUser ? 201 : 200).json({ status: 'success', data: { user, accessToken, isNewUser } });
   }));
 
   router.post('/refresh', asyncHandler(async (req, res) => {
