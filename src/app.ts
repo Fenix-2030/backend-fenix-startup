@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
+import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
 import { comunasRouter } from './modules/comunas/routes';
 import { matchesRouter } from './modules/matches/routes';
@@ -116,6 +117,8 @@ export interface AppOptions {
    * agrega el proxy, no la del proxy. Default 0 (sin proxy, dev y tests).
    */
   trustProxy?: number;
+  /** SCRUM-14: verificador de ID tokens de Google (null = login con Google desactivado). */
+  googleVerifier?: GoogleVerifier | null;
 }
 
 /**
@@ -155,6 +158,7 @@ export function createApp(options: AppOptions = {}): express.Express {
     authRouter({
       jwtSecret: options.jwtSecret ?? '',
       cookieSecure: options.cookieSecure ?? false,
+      googleVerifier: options.googleVerifier ?? null,
     }),
   );
 

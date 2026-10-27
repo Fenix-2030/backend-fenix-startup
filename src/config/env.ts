@@ -23,6 +23,8 @@ export interface Env {
    * Default: 1 si NODE_ENV=production, si no 0.
    */
   TRUST_PROXY: number;
+  /** SCRUM-14: client ID OAuth web de Google. null = login con Google desactivado. */
+  GOOGLE_CLIENT_ID: string | null;
 }
 
 const DEFAULT_PORT = 3000;
@@ -121,6 +123,11 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     trustProxy = Number(trustProxyRaw);
   }
 
+  const googleClientIdRaw = source.GOOGLE_CLIENT_ID?.trim();
+  if (googleClientIdRaw && !/^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$/.test(googleClientIdRaw)) {
+    throw new Error('GOOGLE_CLIENT_ID inválido: debe terminar en .apps.googleusercontent.com');
+  }
+
   return {
     PORT: port,
     DATABASE_URL: databaseUrl,
@@ -129,5 +136,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     CORS_ORIGINS: normalizedCorsOrigins,
     COOKIE_SECURE: cookieSecure,
     TRUST_PROXY: trustProxy,
+    GOOGLE_CLIENT_ID: googleClientIdRaw || null,
   };
 }

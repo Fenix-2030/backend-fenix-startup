@@ -8,15 +8,20 @@ datasource db {
 }
 
 model User {
-  id           String       @id @default(cuid())
-  email        String       @unique
-  passwordHash String
-  nombre       String
-  createdAt    DateTime     @default(now())
-  teams        TeamMember[]
-  venues       Venue[]
-  matches      Match[]
-  comunas      UserComuna[]
+  id                 String       @id @default(cuid())
+  email              String       @unique
+  /// null = la cuenta entra solo con Google (SCRUM-14).
+  passwordHash       String?
+  nombre             String
+  createdAt          DateTime     @default(now())
+  /// `sub` estable de Google; único. null = sin Google vinculado.
+  googleSub          String?      @unique
+  /// Refresh tokens emitidos antes de este instante dejan de valer (al vincular Google).
+  sessionsValidAfter DateTime?
+  teams              TeamMember[]
+  venues             Venue[]
+  matches            Match[]
+  comunas            UserComuna[]
 
   @@map("users")
 }
@@ -42,14 +47,14 @@ model TeamMember {
   joinedAt DateTime @default(now())
   team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
-  @@index([userId])
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
   // vive solo en prisma/migrations/20261022090000_unique_team_captain y el schema
   // engine lo ignora (sin drift). Su violación llega como P2002 → 409 en teams/service.
+
+  @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
+  @@index([userId])
 }
 
 // SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los

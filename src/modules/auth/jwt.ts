@@ -21,6 +21,8 @@ export interface AccessTokenClaims {
 export interface RefreshTokenClaims {
   sub: string;
   type: 'refresh';
+  /** Emisión en segundos epoch (SCRUM-14: corte de sesiones al vincular Google). */
+  iat?: number;
 }
 
 export function signAccessToken(user: { userId: string; email: string }, secret: string): string {
@@ -58,11 +60,13 @@ export function verifyRefreshToken(token: string, secret: string): RefreshTokenC
   if (typeof decoded !== 'object' || decoded === null) {
     throw new ApiError(401, INVALID_SESSION_MESSAGE);
   }
-  const claims = decoded as { sub?: unknown; type?: unknown };
+  const claims = decoded as { sub?: unknown; type?: unknown; iat?: unknown };
   if (claims.type !== 'refresh' || typeof claims.sub !== 'string' || claims.sub.length === 0) {
     throw new ApiError(401, INVALID_SESSION_MESSAGE);
   }
-  return { sub: claims.sub, type: 'refresh' };
+  return typeof claims.iat === 'number'
+    ? { sub: claims.sub, type: 'refresh', iat: claims.iat }
+    : { sub: claims.sub, type: 'refresh' };
 }
 
 /**

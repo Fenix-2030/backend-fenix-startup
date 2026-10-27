@@ -1,6 +1,7 @@
 import type { Express } from 'express';
 import type { Response } from 'supertest';
 import { createApp } from '../../src/app';
+import type { GoogleVerifier } from '../../src/modules/auth/google';
 
 export const TEST_JWT_SECRET = 'test-jwt-secret-for-scrum-13-con-mas-de-32-caracteres';
 
@@ -9,12 +10,15 @@ export const VALID_PASSWORD = 'password123';
 export const VALID_NOMBRE = 'Capitán Fénix';
 
 /** App de test con secreto JWT fijo y CORS de dev. Limiter fresco por instancia. */
-export function createTestApp(options: { cookieSecure?: boolean; trustProxy?: number } = {}): Express {
+export function createTestApp(
+  options: { cookieSecure?: boolean; trustProxy?: number; googleVerifier?: GoogleVerifier | null } = {},
+): Express {
   return createApp({
     jwtSecret: TEST_JWT_SECRET,
     cookieSecure: options.cookieSecure ?? false,
     corsOrigins: ['http://localhost:5173'],
     trustProxy: options.trustProxy,
+    googleVerifier: options.googleVerifier ?? null,
   });
 }
 

@@ -33,6 +33,8 @@ no los deja (están tomados), usa los que te asigne y ajusta los comandos.
 
    - `CORS_ORIGINS` es el origen exacto del frontend, sin barra final. Es obligatoria con
      `NODE_ENV=production`: sin ella el release falla (SCRUM-52).
+   - `GOOGLE_CLIENT_ID` (opcional, SCRUM-14): el client ID web de Google Cloud para
+     "Continuar con Google". Es público, no es un secreto. Sin él el botón no aparece.
    - `COOKIE_SECURE` no hace falta: con `NODE_ENV=production` la cookie de sesión ya sale
      `Secure; SameSite=None`.
    - Nunca pegues estos valores en Jira, PRs ni el chat.

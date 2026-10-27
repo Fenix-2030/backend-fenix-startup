@@ -152,8 +152,10 @@ describe('POST /api/auth/register', () => {
     const stored = __storedUsers()[0];
     expect(stored.passwordHash).not.toBe(VALID_PASSWORD);
     expect(stored.passwordHash).not.toContain(VALID_PASSWORD);
-    expect(await bcrypt.compare(VALID_PASSWORD, stored.passwordHash)).toBe(true);
-    expect(bcrypt.getRounds(stored.passwordHash)).toBe(12);
+    const hash = stored.passwordHash ?? '';
+    expect(hash).not.toBe('');
+    expect(await bcrypt.compare(VALID_PASSWORD, hash)).toBe(true);
+    expect(bcrypt.getRounds(hash)).toBe(12);
   });
 
   it('en modo prod emite cookie refresh con Secure + SameSite=None', async () => {

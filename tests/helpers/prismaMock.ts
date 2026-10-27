@@ -36,9 +36,11 @@ import { comunasCatalog } from './comunasCatalog';
 export interface StoredUser {
   id: string;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
   nombre: string;
   createdAt: Date;
+  googleSub: string | null;
+  sessionsValidAfter: Date | null;
 }
 
 export interface StoredTeam {
@@ -183,8 +185,14 @@ function memberMatches(
 
 interface MockClient {
   user: {
-    create(args: { data: { email: string; passwordHash: string; nombre: string } }): Promise<StoredUser>;
-    findUnique(args: { where: { email?: string; id?: string } }): Promise<StoredUser | null>;
+    create(args: {
+      data: { email: string; passwordHash: string | null; nombre: string; googleSub?: string | null };
+    }): Promise<StoredUser>;
+    findUnique(args: { where: { email?: string; id?: string; googleSub?: string } }): Promise<StoredUser | null>;
+    update(args: {
+      where: { id: string };
+      data: Partial<Pick<StoredUser, 'passwordHash' | 'googleSub' | 'sessionsValidAfter' | 'nombre'>>;
+    }): Promise<StoredUser>;
   };
   team: {
     create(args: {
@@ -667,14 +675,18 @@ loadComunasCatalog();
 const prisma: MockClient = {
   user: {
     async create(args: {
-      data: { email: string; passwordHash: string; nombre: string };
+      data: { email: string; passwordHash: string | null; nombre: string; googleSub?: string | null };
     }): Promise<StoredUser> {
       if (createError) {
         throw createError;
       }
       const { email, passwordHash, nombre } = args.data;
+      const googleSub = args.data.googleSub ?? null;
       if (usersByEmail.has(email)) {
         throw uniqueConstraintError('email');
+      }
+      if (googleSub !== null && [...usersById.values()].some((u) => u.googleSub === googleSub)) {
+        throw uniqueConstraintError('googleSub');
       }
       idCounter += 1;
       const user: StoredUser = {
@@ -683,19 +695,39 @@ const prisma: MockClient = {
         passwordHash,
         nombre,
         createdAt: FIXED_CREATED_AT,
+        googleSub,
+        sessionsValidAfter: null,
       };
       usersByEmail.set(email, user);
       usersById.set(user.id, user);
       return user;
     },
-    async findUnique(args: { where: { email?: string; id?: string } }): Promise<StoredUser | null> {
+    async findUnique(args: { where: { email?: string; id?: string; googleSub?: string } }): Promise<StoredUser | null> {
       if (args.where.email !== undefined) {
         return usersByEmail.get(args.where.email) ?? null;
       }
       if (args.where.id !== undefined) {
         return usersById.get(args.where.id) ?? null;
       }
+      if (args.where.googleSub !== undefined) {
+        return [...usersById.values()].find((u) => u.googleSub === args.where.googleSub) ?? null;
+      }
       return null;
+    },
+    async update(args: {
+      where: { id: string };
+      data: Partial<Pick<StoredUser, 'passwordHash' | 'googleSub' | 'sessionsValidAfter' | 'nombre'>>;
+    }): Promise<StoredUser> {
+      const user = usersById.get(args.where.id);
+      if (!user) {
+        throw Object.assign(new Error('Record to update not found.'), { code: 'P2025' });
+      }
+      const nextSub = args.data.googleSub;
+      if (nextSub && [...usersById.values()].some((u) => u.id !== user.id && u.googleSub === nextSub)) {
+        throw uniqueConstraintError('googleSub');
+      }
+      Object.assign(user, args.data);
+      return user;
     },
   },
 

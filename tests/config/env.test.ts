@@ -18,6 +18,16 @@ describe('loadEnv', () => {
     expect(loadEnv(prodSource).CORS_ORIGINS).toEqual(['https://fenix-frontend.herokuapp.com']);
   });
 
+  it('GOOGLE_CLIENT_ID es opcional; si viene debe ser un client ID web de Google (SCRUM-14)', () => {
+    expect(loadEnv(validSource).GOOGLE_CLIENT_ID).toBeNull();
+    expect(loadEnv({ ...validSource, GOOGLE_CLIENT_ID: ' 123-abc.apps.googleusercontent.com ' }).GOOGLE_CLIENT_ID).toBe(
+      '123-abc.apps.googleusercontent.com',
+    );
+    for (const bad of ['123-abc', 'https://accounts.google.com', '123.apps.googleusercontent.com.evil.com']) {
+      expect(() => loadEnv({ ...validSource, GOOGLE_CLIENT_ID: bad })).toThrow(/GOOGLE_CLIENT_ID inválido/);
+    }
+  });
+
   it('fuera de producción CORS_ORIGINS sigue siendo opcional (default de desarrollo)', () => {
     expect(loadEnv({ ...validSource, NODE_ENV: 'test' }).CORS_ORIGINS).toEqual(['http://localhost:5173']);
   });
@@ -32,6 +42,7 @@ describe('loadEnv', () => {
       CORS_ORIGINS: ['http://localhost:5173'],
       COOKIE_SECURE: false,
       TRUST_PROXY: 0,
+      GOOGLE_CLIENT_ID: null,
     });
   });
 
