@@ -1,0 +1,225 @@
+import type { FieldError } from '../../utils/httpError';
+import { SPORTS, type Sport } from '../teams/validation';
+
+/**
+ * Validación de inputs del módulo de partidos (SCRUM-17 + SCRUM-39, match-path).
+ * Enums de serialización EXACTOS del wire-contract:
+ *   sport:  'futbol' | 'basquetbol' | 'otro'   (el MISMO de SCRUM-15/16,
+ *           fuente única en src/modules/teams/validation.ts)
+ *   status: 'propuesto' | 'confirmado' | 'rechazado' | 'cancelado'
+ *           (terminales: rechazado, cancelado)
+ *   side:   'proponente' | 'rival'             (null solo en partidos legados)
+ * Fechas: ISO 8601 (el FE envía ISO UTC); `endAt > startAt` y `startAt` en el
+ * futuro se validan acá (sin CHECK a nivel DB, Prisma no lo soporta).
+ */
+export type MatchStatus = 'propuesto' | 'confirmado' | 'rechazado' | 'cancelado';
+
+export const MATCH_STATUSES: readonly MatchStatus[] = ['propuesto', 'confirmado', 'rechazado', 'cancelado'];
+
+/** Estados desde los que el owner puede cancelar (SCRUM-39 §4). */
+export const CANCELLABLE_STATUSES: readonly MatchStatus[] = ['propuesto', 'confirmado'];
+
+export type MatchSide = 'proponente' | 'rival';
+
+export const MATCH_SIDES: readonly MatchSide[] = ['proponente', 'rival'];
+
+export type MatchListScope = 'all' | 'received' | 'sent';
+
+export const MATCH_LIST_SCOPES: readonly MatchListScope[] = ['all', 'received', 'sent'];
+
+export interface ValidationResult<T> {
+  errors: FieldError[];
+  value: T | null;
+}
+
+export interface CreateMatchInput {
+  sport: Sport;
+  venueId: string;
+  startAt: Date;
+  endAt: Date;
+  proposerTeamId: string;
+  rivalTeamId: string;
+}
+
+export interface ListMatchesQuery {
+  scope: MatchListScope;
+  status: MatchStatus | null;
+  limit: number;
+  offset: number;
+}
+
+/** Los ids son cuids generados por Prisma; esto rechaza basura obvia. */
+export const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/** ISO 8601 estricto con segundos obligatorios, Z o offset numérico. */
+const ISO_8601_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Enteros decimales sin signo (sin espacios, sin exponentes, sin decimales). */
+const UNSIGNED_INT_PATTERN = /^\d{1,10}$/;
+
+export const DEFAULT_LIST_LIMIT = 20;
+export const MAX_LIST_LIMIT = 50;
+/** Tope defensivo de offset (int4 de Postgres) para no propagar un 500 de la capa de DB. */
+export const MAX_LIST_OFFSET = 2_147_483_647;
+
+export const SPORT_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
+export const VENUE_ID_ERROR = 'El id de la cancha es inválido';
+export const PROPOSER_TEAM_ID_ERROR = 'proposerTeamId debe ser un id de equipo válido';
+export const RIVAL_TEAM_ID_ERROR = 'rivalTeamId debe ser un id de equipo válido';
+export const SAME_TEAM_ERROR = 'El equipo rival debe ser distinto del equipo proponente';
+export const TEAM_IDS_REMOVED_ERROR = 'teamIds ya no se acepta: usa proposerTeamId y rivalTeamId';
+export const START_AT_ERROR = 'startAt debe ser una fecha ISO 8601 en el futuro';
+export const END_AT_ERROR = 'endAt debe ser una fecha ISO 8601 posterior a startAt';
+export const STATUS_QUERY_ERROR =
+  'El status debe ser "propuesto", "confirmado", "rechazado" o "cancelado"';
+export const SCOPE_QUERY_ERROR = 'El scope debe ser "all", "received" o "sent"';
+export const LIMIT_QUERY_ERROR = `El limit debe ser un entero entre 1 y ${MAX_LIST_LIMIT}`;
+export const OFFSET_QUERY_ERROR = 'El offset debe ser un entero mayor o igual a 0';
+
+function asRecord(body: unknown): Record<string, unknown> {
+  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+}
+
+function validateSport(raw: unknown): { errors: FieldError[]; value: Sport | null } {
+  if (typeof raw !== 'string' || !SPORTS.includes(raw as Sport)) {
+    return { errors: [{ field: 'sport', message: SPORT_ERROR }], value: null };
+  }
+  return { errors: [], value: raw as Sport };
+}
+
+function validateId(raw: unknown, field: string, message: string): { errors: FieldError[]; value: string | null } {
+  if (typeof raw !== 'string' || !ID_PATTERN.test(raw)) {
+    return { errors: [{ field, message }], value: null };
+  }
+  return { errors: [], value: raw };
+}
+
+/** ISO 8601 válido → Date; `null` = inválido (con error propio del caller). */
+function validateIsoDate(raw: unknown): Date | null {
+  if (typeof raw !== 'string' || !ISO_8601_PATTERN.test(raw)) {
+    return null;
+  }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date;
+}
+
+/**
+ * Valida el body de POST /matches (SCRUM-39). `teamIds` (contrato SCRUM-17)
+ * fue reemplazado por `proposerTeamId` + `rivalTeamId`: si llega → 400.
+ * `now` es inyectable para tests deterministas (regla dependiente del reloj).
+ */
+export function validateCreateMatch(
+  body: unknown,
+  now: Date = new Date(),
+): ValidationResult<CreateMatchInput> {
+  const record = asRecord(body);
+  const errors: FieldError[] = [];
+
+  const sport = validateSport(record.sport);
+  errors.push(...sport.errors);
+  const venueId = validateId(record.venueId, 'venueId', VENUE_ID_ERROR);
+  errors.push(...venueId.errors);
+  const proposerTeamId = validateId(record.proposerTeamId, 'proposerTeamId', PROPOSER_TEAM_ID_ERROR);
+  errors.push(...proposerTeamId.errors);
+  const rivalTeamId = validateId(record.rivalTeamId, 'rivalTeamId', RIVAL_TEAM_ID_ERROR);
+  errors.push(...rivalTeamId.errors);
+  if (proposerTeamId.value !== null && proposerTeamId.value === rivalTeamId.value) {
+    errors.push({ field: 'rivalTeamId', message: SAME_TEAM_ERROR });
+  }
+  if ('teamIds' in record) {
+    errors.push({ field: 'teamIds', message: TEAM_IDS_REMOVED_ERROR });
+  }
+
+  const startAt = validateIsoDate(record.startAt);
+  const endAt = validateIsoDate(record.endAt);
+  if (startAt === null || startAt.getTime() <= now.getTime()) {
+    errors.push({ field: 'startAt', message: START_AT_ERROR });
+  }
+  if (endAt === null || (startAt !== null && endAt.getTime() <= startAt.getTime())) {
+    errors.push({ field: 'endAt', message: END_AT_ERROR });
+  }
+
+  if (
+    errors.length > 0 ||
+    sport.value === null ||
+    venueId.value === null ||
+    proposerTeamId.value === null ||
+    rivalTeamId.value === null ||
+    startAt === null ||
+    endAt === null
+  ) {
+    return { errors, value: null };
+  }
+  return {
+    errors: [],
+    value: {
+      sport: sport.value,
+      venueId: venueId.value,
+      startAt,
+      endAt,
+      proposerTeamId: proposerTeamId.value,
+      rivalTeamId: rivalTeamId.value,
+    },
+  };
+}
+
+/** Entero acotado desde un query param; `undefined` → default; inválido → null. */
+function parseBoundedInt(raw: unknown, fallback: number, min: number, max: number): number | null {
+  if (raw === undefined) {
+    return fallback;
+  }
+  if (typeof raw !== 'string' || !UNSIGNED_INT_PATTERN.test(raw)) {
+    return null;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Query de GET /matches (SCRUM-39 §7): `scope` (all|received|sent, default
+ * all), `status` (enum completo, opcional), `limit` (1..50, default 20) y
+ * `offset` (≥0, default 0). Cualquier valor inválido (incluido un param
+ * repetido, que Express entrega como array) → 400 con errors[] por campo.
+ */
+export function validateListMatchesQuery(query: unknown): ValidationResult<ListMatchesQuery> {
+  const record = asRecord(query);
+  const errors: FieldError[] = [];
+
+  let scope: MatchListScope = 'all';
+  if (record.scope !== undefined) {
+    if (typeof record.scope !== 'string' || !MATCH_LIST_SCOPES.includes(record.scope as MatchListScope)) {
+      errors.push({ field: 'scope', message: SCOPE_QUERY_ERROR });
+    } else {
+      scope = record.scope as MatchListScope;
+    }
+  }
+
+  let status: MatchStatus | null = null;
+  if (record.status !== undefined) {
+    if (typeof record.status !== 'string' || !MATCH_STATUSES.includes(record.status as MatchStatus)) {
+      errors.push({ field: 'status', message: STATUS_QUERY_ERROR });
+    } else {
+      status = record.status as MatchStatus;
+    }
+  }
+
+  const limit = parseBoundedInt(record.limit, DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT);
+  if (limit === null) {
+    errors.push({ field: 'limit', message: LIMIT_QUERY_ERROR });
+  }
+  const offset = parseBoundedInt(record.offset, 0, 0, MAX_LIST_OFFSET);
+  if (offset === null) {
+    errors.push({ field: 'offset', message: OFFSET_QUERY_ERROR });
+  }
+
+  if (errors.length > 0 || limit === null || offset === null) {
+    return { errors, value: null };
+  }
+  return { errors: [], value: { scope, status, limit, offset } };
+}

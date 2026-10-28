@@ -1,0 +1,1429 @@
+import { SET_LOCK_TIMEOUT_SQL } from '../../src/utils/dbLocks';
+import { comunasCatalog } from './comunasCatalog';
+
+/**
+ * Mock del singleton de PrismaClient (src/config/prisma) para tests sin
+ * Postgres real. Emula el comportamiento relevante del cliente: unicidad
+ * (P2002) para email de usuario, (teamId,userId) y (matchId,teamId),
+ * findUnique/findMany/update/updateMany/delete/count en memoria y
+ * $transaction interactivo.
+ *
+ * SCRUM-39: `match.findMany/count/updateMany` evalúan el `where` de Prisma
+ * (subset usado por el servicio: id, ownerId, status, AND/OR y relaciones
+ * `teams.some.{side, team.members.some.{userId, role}}`). Un filtro no
+ * soportado LANZA (fail-closed: el test se entera) y `match.findMany` sin
+ * `where` también lanza (AC-17: prohibido listar sin filtro SQL).
+ * SCRUM-43: `$queryRaw` emula SOLO los locks de fila de src/utils/dbLocks.ts
+ * (Team FOR SHARE/FOR UPDATE, TeamMember FOR SHARE, matches propuestos FOR
+ * UPDATE) devolviendo las filas que leería Postgres; cualquier otra SQL lanza.
+ * Cada llamada queda registrada en `__rawLockLog()` para verificar el orden.
+ * `$transaction(fn, options)` registra las opciones en `__transactionOptions()`.
+ * SCRUM-45: catálogo `comuna` (las 52 filas parseadas del migration.sql real,
+ * se recargan en cada reset) y joins `userComuna`/`teamComuna` con PK
+ * compuesta (P2002) y FK hacia comuna/usuario/equipo (P2003). Sus `where`
+ * soportan SOLO lo que usan los servicios; cualquier otro filtro LANZA.
+ * `$queryRaw` emula además el lock `users FOR NO KEY UPDATE`.
+ * SCRUM-47: `venue.comunaId` (nullable) con FK a comuna (P2003) en
+ * create/update; `include` de venue soporta SOLO `{ comuna: true }` (otra
+ * clave LANZA) y el where de venue suma `id` (`{ in }`) y `comunaId`. El SQL
+ * del listado con forTeamId (src/modules/venues/teamOrderQuery.ts) NO se
+ * emula: los tests unitarios mockean ese módulo.
+ * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
+ * servicios validan todo ANTES de escribir; el rollback real se prueba en
+ * tests/integration.
+ * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
+ */
+export interface StoredUser {
+  id: string;
+  email: string;
+  passwordHash: string | null;
+  nombre: string;
+  createdAt: Date;
+  googleSub: string | null;
+  sessionsValidAfter: Date | null;
+}
+
+export interface StoredTeam {
+  id: string;
+  name: string;
+  sport: string;
+  logoUrl: string | null;
+  archived: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoredTeamMember {
+  id: string;
+  teamId: string;
+  userId: string;
+  role: string;
+  joinedAt: Date;
+}
+
+export interface StoredVenue {
+  id: string;
+  name: string;
+  sports: string[];
+  address: string;
+  city: string;
+  lat: number | null;
+  lng: number | null;
+  photos: string[];
+  archived: boolean;
+  ownerId: string;
+  comunaId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** `include` de venue soportado (SCRUM-47). */
+interface VenueIncludeArgs {
+  comuna?: boolean;
+}
+
+type VenueWithIncludes = StoredVenue & { comuna?: StoredComuna | null };
+
+export interface StoredMatch {
+  id: string;
+  sport: string;
+  venueId: string;
+  startAt: Date;
+  endAt: Date;
+  status: string;
+  ownerId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoredMatchTeam {
+  matchId: string;
+  teamId: string;
+  side: string | null;
+}
+
+export interface StoredComuna {
+  id: string;
+  nombre: string;
+  region: string;
+}
+
+export interface StoredUserComuna {
+  userId: string;
+  comunaId: string;
+}
+
+export interface StoredTeamComuna {
+  teamId: string;
+  comunaId: string;
+}
+
+const usersByEmail = new Map<string, StoredUser>();
+const usersById = new Map<string, StoredUser>();
+const teamsById = new Map<string, StoredTeam>();
+const teamMembersById = new Map<string, StoredTeamMember>();
+const venuesById = new Map<string, StoredVenue>();
+const matchesById = new Map<string, StoredMatch>();
+const matchTeamsById = new Map<string, StoredMatchTeam>();
+const comunasById = new Map<string, StoredComuna>();
+const userComunasByKey = new Map<string, StoredUserComuna>();
+const teamComunasByKey = new Map<string, StoredTeamComuna>();
+let idCounter = 0;
+let teamCounter = 0;
+let memberCounter = 0;
+let venueCounter = 0;
+let matchCounter = 0;
+let createError: Error | null = null;
+const rawLockLog: string[] = [];
+let lockTimeoutSets = 0;
+const transactionOptions: (object | undefined)[] = [];
+
+const FIXED_CREATED_AT = new Date('2026-10-20T12:00:00.000Z');
+const FIXED_UPDATED_AT = new Date('2026-10-20T13:00:00.000Z');
+const FIXED_JOINED_AT = new Date('2026-10-20T12:00:00.000Z');
+
+/** Fuerza que el próximo user.create lance este error (para simular fallas no-P2002). */
+export function __setCreateError(error: Error | null): void {
+  createError = error;
+}
+
+function uniqueConstraintError(fields: string): Error {
+  const error = new Error(`Unique constraint failed on the fields: (\`${fields}\`)`) as Error & {
+    code?: string;
+  };
+  error.code = 'P2002';
+  return error;
+}
+
+function foreignKeyError(field: string): Error {
+  const error = new Error(`Foreign key constraint violated on the field: \`${field}\``) as Error & {
+    code?: string;
+  };
+  error.code = 'P2003';
+  return error;
+}
+
+function recordNotFoundError(): Error {
+  const error = new Error('An operation failed because it depends on one or more records that were required but not found.') as Error & {
+    code?: string;
+  };
+  error.code = 'P2025';
+  return error;
+}
+
+/** Filtro de updateMany/deleteMany de TeamMember (teamId + userId/role opcionales). */
+function memberMatches(
+  member: StoredTeamMember,
+  where: { teamId: string; userId?: string; role?: string },
+): boolean {
+  return (
+    member.teamId === where.teamId &&
+    (where.userId === undefined || member.userId === where.userId) &&
+    (where.role === undefined || member.role === where.role)
+  );
+}
+
+interface MockClient {
+  user: {
+    create(args: {
+      data: { email: string; passwordHash: string | null; nombre: string; googleSub?: string | null };
+    }): Promise<StoredUser>;
+    findUnique(args: { where: { email?: string; id?: string; googleSub?: string } }): Promise<StoredUser | null>;
+    update(args: {
+      where: { id: string };
+      data: Partial<Pick<StoredUser, 'passwordHash' | 'googleSub' | 'sessionsValidAfter' | 'nombre'>>;
+    }): Promise<StoredUser>;
+  };
+  team: {
+    create(args: {
+      data: { name: string; sport: string; logoUrl?: string | null };
+    }): Promise<StoredTeam>;
+    findUnique(args: { where: { id: string } }): Promise<StoredTeam | null>;
+    update(args: { where: { id: string }; data: Partial<StoredTeam> }): Promise<StoredTeam>;
+  };
+  teamMember: {
+    create(args: {
+      data: { teamId: string; userId: string; role?: string };
+    }): Promise<StoredTeamMember>;
+    findUnique(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+    }): Promise<StoredTeamMember | null>;
+    findMany(args: {
+      where?: { teamId?: string | { in: string[] }; userId?: string };
+      include?: { team?: boolean | object; user?: boolean | object };
+      select?: object;
+      orderBy?: object;
+    }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]>;
+    update(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+      data: { role?: string };
+    }): Promise<StoredTeamMember>;
+    updateMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+      data: { role?: string };
+    }): Promise<{ count: number }>;
+    delete(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+    }): Promise<StoredTeamMember>;
+    deleteMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+    }): Promise<{ count: number }>;
+    count(args: { where: { teamId: string } }): Promise<number>;
+  };
+  venue: {
+    create(args: {
+      data: {
+        name: string;
+        sports: string[];
+        address: string;
+        city: string;
+        lat?: number | null;
+        lng?: number | null;
+        photos?: string[];
+        comunaId?: string | null;
+        ownerId: string;
+      };
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes>;
+    findUnique(args: { where: { id: string }; include?: VenueIncludeArgs }): Promise<VenueWithIncludes | null>;
+    findMany(args: {
+      where?: Record<string, unknown>;
+      orderBy?: object;
+      include?: VenueIncludeArgs;
+      skip?: number;
+      take?: number;
+    }): Promise<VenueWithIncludes[]>;
+    update(args: {
+      where: { id: string };
+      data: Partial<StoredVenue>;
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes>;
+    count(args: { where?: Record<string, unknown> }): Promise<number>;
+  };
+  match: {
+    create(args: {
+      data: {
+        sport: string;
+        venueId: string;
+        startAt: Date;
+        endAt: Date;
+        ownerId: string;
+        status?: string;
+      };
+    }): Promise<StoredMatch>;
+    findUnique(args: {
+      where: { id: string };
+      include?: MatchIncludeArgs;
+    }): Promise<(StoredMatch & MatchIncludes) | null>;
+    findMany(args: {
+      where?: Record<string, unknown>;
+      include?: MatchIncludeArgs;
+      orderBy?: Record<string, 'asc' | 'desc'>[];
+      skip?: number;
+      take?: number;
+    }): Promise<(StoredMatch & MatchIncludes)[]>;
+    count(args: { where?: Record<string, unknown> }): Promise<number>;
+    update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch>;
+    updateMany(args: { where: Record<string, unknown>; data: Partial<StoredMatch> }): Promise<{ count: number }>;
+  };
+  matchTeam: {
+    create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam>;
+    deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
+  };
+  comuna: {
+    findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]>;
+  };
+  userComuna: {
+    findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredUserComuna & { comuna?: StoredComuna | null })[]>;
+    createMany(args: { data: StoredUserComuna[] }): Promise<{ count: number }>;
+    deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
+  };
+  teamComuna: {
+    findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredTeamComuna & { comuna?: StoredComuna | null })[]>;
+    createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }>;
+    deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
+  };
+  $disconnect(): Promise<void>;
+  $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
+  $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
+  $executeRawUnsafe(sql: string): Promise<number>;
+}
+
+/** Shape mínimo de `Prisma.sql` (`text` con placeholders $n + valores). */
+interface RawQuery {
+  text: string;
+  values: unknown[];
+}
+
+/** Shape de `include` de match que usan los servicios (venue y teams incluidos). */
+interface MatchIncludeArgs {
+  venue?: boolean | object;
+  teams?: boolean | { include?: { team?: boolean | object } };
+}
+
+interface MatchIncludes {
+  venue?: StoredVenue | null;
+  teams?: (StoredMatchTeam & { team?: StoredTeam | null })[];
+}
+
+function findMember(teamId: string, userId: string): StoredTeamMember | null {
+  for (const member of teamMembersById.values()) {
+    if (member.teamId === teamId && member.userId === userId) {
+      return member;
+    }
+  }
+  return null;
+}
+
+/**
+ * Emula el where de `venue.findMany/count`: AND/OR anidados, `archived`,
+ * `ownerId`, `city: { contains, mode: 'insensitive' }` (case-insensitive) y
+ * `sports: { has }`. Un filtro no reconocido no matchea (fail-closed).
+ */
+function matchVenueFilters(venue: StoredVenue, filters: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filters)) {
+    if (key === 'AND') {
+      if (!Array.isArray(cond)) {
+        return false;
+      }
+      for (const sub of cond) {
+        if (!matchVenueFilters(venue, sub as Record<string, unknown>)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'OR') {
+      if (!Array.isArray(cond)) {
+        return false;
+      }
+      const any = cond.some((sub) => matchVenueFilters(venue, sub as Record<string, unknown>));
+      if (!any) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'archived') {
+      if (venue.archived !== cond) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'ownerId') {
+      if (venue.ownerId !== cond) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'id' || key === 'comunaId') {
+      // SCRUM-47: `id: { in }` (carga de la página de forTeamId) y `comunaId` exacto.
+      if (!matchScalar(venue[key], cond)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'city') {
+      const cityCond = cond as { contains?: string };
+      if (typeof cityCond?.contains === 'string') {
+        const needle = cityCond.contains.toLowerCase();
+        if (!venue.city.toLowerCase().includes(needle)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'sports') {
+      const sportsCond = cond as { has?: string };
+      if (typeof sportsCond?.has === 'string' && !venue.sports.includes(sportsCond.has)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/** Copia de una cancha (sin aliasear los arrays del store) + includes soportados. */
+function venueOut(venue: StoredVenue, include?: VenueIncludeArgs): VenueWithIncludes {
+  const out: VenueWithIncludes = { ...venue, sports: [...venue.sports], photos: [...venue.photos] };
+  if (include) {
+    const unsupported = Object.keys(include).filter((key) => key !== 'comuna');
+    if (unsupported.length > 0) {
+      throw new Error(`prismaMock: include de venue no soportado: ${unsupported.join(',')}`);
+    }
+    if (include.comuna) {
+      const comuna = venue.comunaId !== null ? comunasById.get(venue.comunaId) : undefined;
+      out.comuna = comuna ? { ...comuna } : null;
+    }
+  }
+  return out;
+}
+
+/** FK venues.comunaId → comunas (P2003), como Postgres. */
+function assertVenueComunaFk(comunaId: string | null | undefined): void {
+  if (comunaId !== undefined && comunaId !== null && !comunasById.has(comunaId)) {
+    throw foreignKeyError('venues_comunaId_fkey (index)');
+  }
+}
+
+function filterVenues(where: Record<string, unknown> | undefined): StoredVenue[] {
+  if (!where || Object.keys(where).length === 0) {
+    return [...venuesById.values()];
+  }
+  return [...venuesById.values()].filter((venue) => matchVenueFilters(venue, where));
+}
+
+/** Evalúa un filtro escalar de Prisma: igualdad, `{ in: [...] }` o `{ not: x }`. */
+function matchScalar(value: unknown, cond: unknown): boolean {
+  if (typeof cond === 'object' && cond !== null) {
+    const keys = Object.keys(cond);
+    if (keys.length === 1 && keys[0] === 'in' && Array.isArray((cond as { in: unknown[] }).in)) {
+      return (cond as { in: unknown[] }).in.includes(value);
+    }
+    if (keys.length === 1 && keys[0] === 'not') {
+      return value !== (cond as { not: unknown }).not;
+    }
+    if (keys.length === 1 && (keys[0] === 'gt' || keys[0] === 'lt') && value instanceof Date) {
+      const bound = (cond as { gt?: unknown; lt?: unknown })[keys[0]];
+      if (!(bound instanceof Date)) {
+        throw new Error('prismaMock: gt/lt solo soporta Date');
+      }
+      return keys[0] === 'gt' ? value.getTime() > bound.getTime() : value.getTime() < bound.getTime();
+    }
+    throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
+  }
+  return value === cond;
+}
+
+/** `team: { archived?, members: { some: { userId, role? } } }` (subset usado por matches). */
+function matchTeamFilter(teamId: string, filter: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filter)) {
+    if (key === 'archived') {
+      const team = teamsById.get(teamId);
+      if (!team || team.archived !== cond) return false;
+      continue;
+    }
+    if (key !== 'members') {
+      throw new Error(`prismaMock: filtro de team no soportado: ${key}`);
+    }
+    const some = (cond as { some?: Record<string, unknown> }).some;
+    if (!some) {
+      throw new Error('prismaMock: members solo soporta { some }');
+    }
+    const any = [...teamMembersById.values()].some((member) => {
+      if (member.teamId !== teamId) return false;
+      for (const [mKey, mCond] of Object.entries(some)) {
+        if (mKey !== 'userId' && mKey !== 'role') {
+          throw new Error(`prismaMock: filtro de member no soportado: ${mKey}`);
+        }
+        if (!matchScalar(member[mKey as 'userId' | 'role'], mCond)) return false;
+      }
+      return true;
+    });
+    if (!any) return false;
+  }
+  return true;
+}
+
+/** `teams: { some: { side?, teamId?, team? } }`. */
+function matchMatchTeamFilter(link: StoredMatchTeam, filter: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(filter)) {
+    if (key === 'side' || key === 'teamId') {
+      if (!matchScalar(link[key], cond)) return false;
+      continue;
+    }
+    if (key === 'team') {
+      if (!matchTeamFilter(link.teamId, cond as Record<string, unknown>)) return false;
+      continue;
+    }
+    throw new Error(`prismaMock: filtro de match_teams no soportado: ${key}`);
+  }
+  return true;
+}
+
+/**
+ * Emula el `where` de match (findMany/count/updateMany): id, ownerId, status
+ * (igualdad o `in`), startAt (`gt`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
+ */
+function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(where)) {
+    if (key === 'AND' || key === 'OR') {
+      if (!Array.isArray(cond)) {
+        throw new Error(`prismaMock: ${key} debe ser array`);
+      }
+      const results = cond.map((sub) => matchMatchWhere(match, sub as Record<string, unknown>));
+      if (key === 'AND' ? !results.every(Boolean) : !results.some(Boolean)) return false;
+      continue;
+    }
+    if (key === 'id' || key === 'ownerId' || key === 'status' || key === 'startAt') {
+      if (!matchScalar(match[key], cond)) return false;
+      continue;
+    }
+    if (key === 'teams') {
+      const relation = cond as { some?: Record<string, unknown>; none?: Record<string, unknown> };
+      const unsupported = Object.keys(relation).filter((k) => k !== 'some' && k !== 'none');
+      if (unsupported.length > 0 || (!relation.some && !relation.none)) {
+        throw new Error('prismaMock: teams solo soporta { some, none }');
+      }
+      const links = findMatchTeams(match.id);
+      if (relation.some && !links.some((link) => matchMatchTeamFilter(link, relation.some!))) return false;
+      if (relation.none && links.some((link) => matchMatchTeamFilter(link, relation.none!))) return false;
+      continue;
+    }
+    throw new Error(`prismaMock: filtro de match no soportado: ${key}`);
+  }
+  return true;
+}
+
+function filterMatches(where: Record<string, unknown> | undefined): StoredMatch[] {
+  return [...matchesById.values()].filter((match) => matchMatchWhere(match, where ?? {}));
+}
+
+/** Orden de match: soporta `[{ campo: 'asc'|'desc' }, ...]` sobre campos escalares. */
+function compareMatches(a: StoredMatch, b: StoredMatch, orderBy: Record<string, 'asc' | 'desc'>[]): number {
+  for (const clause of orderBy) {
+    for (const [field, dir] of Object.entries(clause)) {
+      const av = a[field as keyof StoredMatch];
+      const bv = b[field as keyof StoredMatch];
+      const an = av instanceof Date ? av.getTime() : av;
+      const bn = bv instanceof Date ? bv.getTime() : bv;
+      if (an === bn) continue;
+      const cmp = an < bn ? -1 : 1;
+      return dir === 'desc' ? -cmp : cmp;
+    }
+  }
+  return 0;
+}
+
+function findMatchTeams(matchId: string): StoredMatchTeam[] {
+  return [...matchTeamsById.values()].filter((mt) => mt.matchId === matchId);
+}
+
+/** Adjunta venue/teams según el include (copias, sin aliasear el store). */
+function attachMatchIncludes(
+  match: StoredMatch,
+  include: MatchIncludeArgs | undefined,
+): StoredMatch & MatchIncludes {
+  const out: StoredMatch & MatchIncludes = { ...match };
+  if (include?.venue) {
+    const venue = venuesById.get(match.venueId);
+    out.venue = venue ? venueOut(venue) : null;
+  }
+  if (include?.teams) {
+    out.teams = findMatchTeams(match.id).map((mt) => {
+      const team = teamsById.get(mt.teamId);
+      return { ...mt, team: team ? { ...team } : null };
+    });
+  }
+  return out;
+}
+
+/**
+ * `where` de los joins de comunas (SCRUM-45): SOLO `{ [owner]: valor | { in } }`,
+ * que es lo que usan los servicios. Sin where, otra clave o where vacío → lanza.
+ */
+function comunaLinkFilter<T>(
+  where: Record<string, unknown> | undefined,
+  owner: keyof T & string,
+  model: string,
+): (link: T) => boolean {
+  const keys = Object.keys(where ?? {});
+  if (keys.length !== 1 || keys[0] !== owner) {
+    throw new Error(`prismaMock: ${model} where no soportado: ${JSON.stringify(where)}`);
+  }
+  const cond = (where as Record<string, unknown>)[owner];
+  return (link) => matchScalar(link[owner], cond);
+}
+
+function withComuna<T extends { comunaId: string }>(
+  link: T,
+  include: { comuna?: boolean } | undefined,
+): T & { comuna?: StoredComuna | null } {
+  const out: T & { comuna?: StoredComuna | null } = { ...link };
+  if (include?.comuna) {
+    const comuna = comunasById.get(link.comunaId);
+    out.comuna = comuna ? { ...comuna } : null;
+  }
+  return out;
+}
+
+/**
+ * createMany de un join de comunas: valida TODO el lote antes de escribir
+ * (PK compuesta → P2002; FK a comuna y al dueño → P2003), como el INSERT
+ * multi-fila de Postgres, que es atómico.
+ */
+function createComunaLinks<T extends { comunaId: string }>(
+  store: Map<string, T>,
+  data: T[],
+  ownerOf: (link: T) => string,
+  ownerExists: (id: string) => boolean,
+  ownerField: string,
+  model: string,
+): { count: number } {
+  const keys = new Set<string>();
+  for (const link of data) {
+    const key = `${ownerOf(link)}\u0000${link.comunaId}`;
+    if (store.has(key) || keys.has(key)) {
+      throw uniqueConstraintError(`${ownerField},comunaId`);
+    }
+    if (!comunasById.has(link.comunaId)) {
+      throw foreignKeyError(`${model}_comunaId_fkey (index)`);
+    }
+    if (!ownerExists(ownerOf(link))) {
+      throw foreignKeyError(`${model}_${ownerField}_fkey (index)`);
+    }
+    keys.add(key);
+  }
+  for (const link of data) {
+    store.set(`${ownerOf(link)}\u0000${link.comunaId}`, { ...link });
+  }
+  return { count: data.length };
+}
+
+function deleteComunaLinks<T>(
+  store: Map<string, T>,
+  where: Record<string, unknown>,
+  owner: keyof T & string,
+  model: string,
+): { count: number } {
+  const matches = comunaLinkFilter<T>(where, owner, model);
+  let count = 0;
+  for (const [key, link] of [...store.entries()]) {
+    if (matches(link)) {
+      store.delete(key);
+      count += 1;
+    }
+  }
+  return { count };
+}
+
+function loadComunasCatalog(): void {
+  comunasById.clear();
+  for (const comuna of comunasCatalog()) {
+    comunasById.set(comuna.id, { ...comuna, region: 'RM' });
+  }
+}
+loadComunasCatalog();
+
+const prisma: MockClient = {
+  user: {
+    async create(args: {
+      data: { email: string; passwordHash: string | null; nombre: string; googleSub?: string | null };
+    }): Promise<StoredUser> {
+      if (createError) {
+        throw createError;
+      }
+      const { email, passwordHash, nombre } = args.data;
+      const googleSub = args.data.googleSub ?? null;
+      if (usersByEmail.has(email)) {
+        throw uniqueConstraintError('email');
+      }
+      if (googleSub !== null && [...usersById.values()].some((u) => u.googleSub === googleSub)) {
+        throw uniqueConstraintError('googleSub');
+      }
+      idCounter += 1;
+      const user: StoredUser = {
+        id: `mock-user-${idCounter}`,
+        email,
+        passwordHash,
+        nombre,
+        createdAt: FIXED_CREATED_AT,
+        googleSub,
+        sessionsValidAfter: null,
+      };
+      usersByEmail.set(email, user);
+      usersById.set(user.id, user);
+      return user;
+    },
+    async findUnique(args: { where: { email?: string; id?: string; googleSub?: string } }): Promise<StoredUser | null> {
+      if (args.where.email !== undefined) {
+        return usersByEmail.get(args.where.email) ?? null;
+      }
+      if (args.where.id !== undefined) {
+        return usersById.get(args.where.id) ?? null;
+      }
+      if (args.where.googleSub !== undefined) {
+        return [...usersById.values()].find((u) => u.googleSub === args.where.googleSub) ?? null;
+      }
+      return null;
+    },
+    async update(args: {
+      where: { id: string };
+      data: Partial<Pick<StoredUser, 'passwordHash' | 'googleSub' | 'sessionsValidAfter' | 'nombre'>>;
+    }): Promise<StoredUser> {
+      const user = usersById.get(args.where.id);
+      if (!user) {
+        throw Object.assign(new Error('Record to update not found.'), { code: 'P2025' });
+      }
+      const nextSub = args.data.googleSub;
+      if (nextSub && [...usersById.values()].some((u) => u.id !== user.id && u.googleSub === nextSub)) {
+        throw uniqueConstraintError('googleSub');
+      }
+      Object.assign(user, args.data);
+      return user;
+    },
+  },
+
+  team: {
+    async create(args: {
+      data: { name: string; sport: string; logoUrl?: string | null };
+    }): Promise<StoredTeam> {
+      teamCounter += 1;
+      const createdAt = new Date(FIXED_CREATED_AT.getTime() + teamCounter * 1000);
+      const team: StoredTeam = {
+        id: `mock-team-${teamCounter}`,
+        name: args.data.name,
+        sport: args.data.sport,
+        logoUrl: args.data.logoUrl ?? null,
+        archived: false,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      teamsById.set(team.id, team);
+      return { ...team };
+    },
+    async findUnique(args: { where: { id: string } }): Promise<StoredTeam | null> {
+      const team = teamsById.get(args.where.id);
+      return team ? { ...team } : null;
+    },
+    async update(args: { where: { id: string }; data: Partial<StoredTeam> }): Promise<StoredTeam> {
+      const team = teamsById.get(args.where.id);
+      if (!team) {
+        throw recordNotFoundError();
+      }
+      Object.assign(team, args.data);
+      team.updatedAt = FIXED_UPDATED_AT;
+      return { ...team };
+    },
+  },
+
+  teamMember: {
+    async create(args: {
+      data: { teamId: string; userId: string; role?: string };
+    }): Promise<StoredTeamMember> {
+      const { teamId, userId } = args.data;
+      if (findMember(teamId, userId)) {
+        throw uniqueConstraintError('teamId_userId');
+      }
+      memberCounter += 1;
+      const member: StoredTeamMember = {
+        id: `mock-member-${memberCounter}`,
+        teamId,
+        userId,
+        role: args.data.role ?? 'jugador',
+        joinedAt: FIXED_JOINED_AT,
+      };
+      teamMembersById.set(member.id, member);
+      return { ...member };
+    },
+    async findUnique(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+    }): Promise<StoredTeamMember | null> {
+      const { teamId, userId } = args.where.teamId_userId;
+      const member = findMember(teamId, userId);
+      return member ? { ...member } : null;
+    },
+    async findMany(args: {
+      where?: { teamId?: string | { in: string[] }; userId?: string };
+      include?: { team?: boolean | object; user?: boolean | object };
+      select?: object;
+      orderBy?: object;
+    }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]> {
+      const where = args.where ?? {};
+      let members = [...teamMembersById.values()];
+      if (where.teamId !== undefined) {
+        const teamCond = where.teamId;
+        members = members.filter((m) => matchScalar(m.teamId, teamCond));
+      }
+      if (where.userId !== undefined) {
+        members = members.filter((m) => m.userId === where.userId);
+      }
+      return members.map((member) => {
+        const out: StoredTeamMember & { team?: StoredTeam; user?: StoredUser } = {
+          ...member,
+        };
+        if (args.include?.team) {
+          const team = teamsById.get(member.teamId);
+          if (team) {
+            out.team = { ...team };
+          }
+        }
+        if (args.include?.user) {
+          const user = usersById.get(member.userId);
+          if (user) {
+            out.user = { ...user };
+          }
+        }
+        return out;
+      });
+    },
+    async update(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+      data: { role?: string };
+    }): Promise<StoredTeamMember> {
+      const { teamId, userId } = args.where.teamId_userId;
+      const member = findMember(teamId, userId);
+      if (!member) {
+        throw recordNotFoundError();
+      }
+      if (args.data.role !== undefined) {
+        member.role = args.data.role;
+      }
+      return { ...member };
+    },
+    async updateMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+      data: { role?: string };
+    }): Promise<{ count: number }> {
+      let count = 0;
+      for (const member of teamMembersById.values()) {
+        if (memberMatches(member, args.where)) {
+          if (args.data.role !== undefined) {
+            member.role = args.data.role;
+          }
+          count += 1;
+        }
+      }
+      return { count };
+    },
+    async delete(args: {
+      where: { teamId_userId: { teamId: string; userId: string } };
+    }): Promise<StoredTeamMember> {
+      const { teamId, userId } = args.where.teamId_userId;
+      const member = findMember(teamId, userId);
+      if (!member) {
+        throw recordNotFoundError();
+      }
+      teamMembersById.delete(member.id);
+      return { ...member };
+    },
+    async deleteMany(args: {
+      where: { teamId: string; userId?: string; role?: string };
+    }): Promise<{ count: number }> {
+      let count = 0;
+      for (const member of [...teamMembersById.values()]) {
+        if (memberMatches(member, args.where)) {
+          teamMembersById.delete(member.id);
+          count += 1;
+        }
+      }
+      return { count };
+    },
+    async count(args: { where: { teamId: string } }): Promise<number> {
+      let count = 0;
+      for (const member of teamMembersById.values()) {
+        if (member.teamId === args.where.teamId) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+  },
+
+  venue: {
+    async create(args: {
+      data: {
+        name: string;
+        sports: string[];
+        address: string;
+        city: string;
+        lat?: number | null;
+        lng?: number | null;
+        photos?: string[];
+        comunaId?: string | null;
+        ownerId: string;
+      };
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes> {
+      assertVenueComunaFk(args.data.comunaId);
+      venueCounter += 1;
+      const createdAt = new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
+      const venue: StoredVenue = {
+        id: `mock-venue-${venueCounter}`,
+        name: args.data.name,
+        sports: args.data.sports,
+        address: args.data.address,
+        city: args.data.city,
+        lat: args.data.lat ?? null,
+        lng: args.data.lng ?? null,
+        photos: args.data.photos ?? [],
+        archived: false,
+        ownerId: args.data.ownerId,
+        comunaId: args.data.comunaId ?? null,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      venuesById.set(venue.id, venue);
+      return venueOut(venue, args.include);
+    },
+    async findUnique(args: { where: { id: string }; include?: VenueIncludeArgs }): Promise<VenueWithIncludes | null> {
+      const venue = venuesById.get(args.where.id);
+      return venue ? venueOut(venue, args.include) : null;
+    },
+    async findMany(args: {
+      where?: Record<string, unknown>;
+      orderBy?: object;
+      include?: VenueIncludeArgs;
+      skip?: number;
+      take?: number;
+    }): Promise<VenueWithIncludes[]> {
+      let venues = filterVenues(args.where);
+      // El servicio solo usa orderBy { createdAt: 'desc' } (contrato congelado).
+      venues.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      const skip = args.skip ?? 0;
+      const take = args.take;
+      if (take !== undefined) {
+        venues = venues.slice(skip, skip + take);
+      } else {
+        venues = venues.slice(skip);
+      }
+      return venues.map((venue) => venueOut(venue, args.include));
+    },
+    async update(args: {
+      where: { id: string };
+      data: Partial<StoredVenue>;
+      include?: VenueIncludeArgs;
+    }): Promise<VenueWithIncludes> {
+      const venue = venuesById.get(args.where.id);
+      if (!venue) {
+        throw recordNotFoundError();
+      }
+      assertVenueComunaFk(args.data.comunaId);
+      Object.assign(venue, args.data);
+      venue.updatedAt = FIXED_UPDATED_AT;
+      return venueOut(venue, args.include);
+    },
+    async count(args: { where?: Record<string, unknown> }): Promise<number> {
+      return filterVenues(args.where).length;
+    },
+  },
+
+  match: {
+    async create(args: {
+      data: {
+        sport: string;
+        venueId: string;
+        startAt: Date;
+        endAt: Date;
+        ownerId: string;
+        status?: string;
+      };
+    }): Promise<StoredMatch> {
+      matchCounter += 1;
+      const createdAt = new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
+      const match: StoredMatch = {
+        id: `mock-match-${matchCounter}`,
+        sport: args.data.sport,
+        venueId: args.data.venueId,
+        startAt: args.data.startAt,
+        endAt: args.data.endAt,
+        status: args.data.status ?? 'propuesto',
+        ownerId: args.data.ownerId,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      matchesById.set(match.id, match);
+      return { ...match };
+    },
+    async findUnique(args: {
+      where: { id: string };
+      include?: MatchIncludeArgs;
+    }): Promise<(StoredMatch & MatchIncludes) | null> {
+      const match = matchesById.get(args.where.id);
+      if (!match) {
+        return null;
+      }
+      return attachMatchIncludes(match, args.include);
+    },
+    async findMany(args: {
+      where?: Record<string, unknown>;
+      include?: MatchIncludeArgs;
+      orderBy?: Record<string, 'asc' | 'desc'>[];
+      skip?: number;
+      take?: number;
+    }): Promise<(StoredMatch & MatchIncludes)[]> {
+      if (!args.where || Object.keys(args.where).length === 0) {
+        // AC-17 (SCRUM-39): prohibido listar partidos sin filtro SQL.
+        throw new Error('prismaMock: match.findMany sin where está prohibido (SCRUM-39 AC-17)');
+      }
+      const orderBy = args.orderBy ?? [];
+      let rows = filterMatches(args.where).sort((a, b) => compareMatches(a, b, orderBy));
+      const skip = args.skip ?? 0;
+      rows = args.take !== undefined ? rows.slice(skip, skip + args.take) : rows.slice(skip);
+      return rows.map((match) => attachMatchIncludes(match, args.include));
+    },
+    async count(args: { where?: Record<string, unknown> }): Promise<number> {
+      return filterMatches(args.where).length;
+    },
+    async update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch> {
+      const match = matchesById.get(args.where.id);
+      if (!match) {
+        throw recordNotFoundError();
+      }
+      Object.assign(match, args.data);
+      match.updatedAt = FIXED_UPDATED_AT;
+      return { ...match };
+    },
+    async updateMany(args: {
+      where: Record<string, unknown>;
+      data: Partial<StoredMatch>;
+    }): Promise<{ count: number }> {
+      // Síncrono dentro de la llamada: emula la atomicidad del UPDATE ... WHERE.
+      const targets = filterMatches(args.where);
+      for (const match of targets) {
+        Object.assign(match, args.data);
+        match.updatedAt = FIXED_UPDATED_AT;
+      }
+      return { count: targets.length };
+    },
+  },
+
+  matchTeam: {
+    async create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam> {
+      const { matchId, teamId } = args.data;
+      const key = `${matchId}\u0000${teamId}`;
+      if (matchTeamsById.has(key)) {
+        // PK compuesta @@id([matchId, teamId]) de match_teams.
+        throw uniqueConstraintError('matchId_teamId');
+      }
+      const link: StoredMatchTeam = { matchId, teamId, side: args.data.side ?? null };
+      matchTeamsById.set(key, link);
+      return { ...link };
+    },
+    async deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }> {
+      let count = 0;
+      for (const [key, link] of matchTeamsById.entries()) {
+        if (link.matchId === args.where.matchId) {
+          matchTeamsById.delete(key);
+          count += 1;
+        }
+      }
+      return { count };
+    },
+  },
+
+  comuna: {
+    async findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]> {
+      const where = args?.where ?? {};
+      const unsupported = Object.keys(where).filter((key) => key !== 'id');
+      if (unsupported.length > 0) {
+        throw new Error(`prismaMock: comuna where no soportado: ${unsupported.join(',')}`);
+      }
+      return [...comunasById.values()]
+        .filter((comuna) => where.id === undefined || matchScalar(comuna.id, where.id))
+        .map((comuna) => ({ ...comuna }));
+    },
+  },
+
+  userComuna: {
+    async findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredUserComuna & { comuna?: StoredComuna | null })[]> {
+      const matches = comunaLinkFilter<StoredUserComuna>(args.where, 'userId', 'userComuna');
+      return [...userComunasByKey.values()].filter(matches).map((link) => withComuna(link, args.include));
+    },
+    async createMany(args: { data: StoredUserComuna[] }): Promise<{ count: number }> {
+      return createComunaLinks(
+        userComunasByKey,
+        args.data,
+        (link) => link.userId,
+        (id) => usersById.has(id),
+        'userId',
+        'user_comunas',
+      );
+    },
+    async deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }> {
+      return deleteComunaLinks(
+        userComunasByKey,
+        args.where,
+        'userId',
+        'userComuna',
+      );
+    },
+  },
+
+  teamComuna: {
+    async findMany(args: {
+      where: Record<string, unknown>;
+      include?: { comuna?: boolean };
+    }): Promise<(StoredTeamComuna & { comuna?: StoredComuna | null })[]> {
+      const matches = comunaLinkFilter<StoredTeamComuna>(args.where, 'teamId', 'teamComuna');
+      return [...teamComunasByKey.values()].filter(matches).map((link) => withComuna(link, args.include));
+    },
+    async createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }> {
+      return createComunaLinks(
+        teamComunasByKey,
+        args.data,
+        (link) => link.teamId,
+        (id) => teamsById.has(id),
+        'teamId',
+        'team_comunas',
+      );
+    },
+    async deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }> {
+      return deleteComunaLinks(
+        teamComunasByKey,
+        args.where,
+        'teamId',
+        'teamComuna',
+      );
+    },
+  },
+
+  async $disconnect(): Promise<void> {},
+
+  async $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T> {
+    transactionOptions.push(options);
+    return fn(prisma);
+  },
+
+  async $queryRaw<T = unknown>(query: RawQuery): Promise<T> {
+    return emulateRawLock(query) as T;
+  },
+
+  // SCRUM-43 (review): solo el `SET LOCAL lock_timeout` de setLockTimeout; cualquier otra SQL lanza.
+  async $executeRawUnsafe(sql: string): Promise<number> {
+    if (sql !== SET_LOCK_TIMEOUT_SQL) {
+      throw new Error(`prismaMock: $executeRawUnsafe no soportado: ${sql}`);
+    }
+    lockTimeoutSets += 1;
+    return 0;
+  },
+};
+
+/**
+ * Emula los SELECT … FOR SHARE/UPDATE de src/utils/dbLocks.ts (el mock es
+ * single-thread: el lock en sí no hace nada, solo se devuelven las filas).
+ */
+function emulateRawLock(query: RawQuery): unknown[] {
+  const sql = query.text;
+  if (/FROM "Team" WHERE "id" IN \(.*\) ORDER BY "id" FOR SHARE$/.test(sql)) {
+    rawLockLog.push('team:share');
+    return (query.values as string[])
+      .map((id) => teamsById.get(id))
+      .filter((team): team is StoredTeam => team !== undefined)
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map((team) => ({ id: team.id, archived: team.archived }));
+  }
+  if (/FROM "Team" WHERE "id" = \$1 FOR UPDATE$/.test(sql)) {
+    rawLockLog.push('team:update');
+    const team = teamsById.get(query.values[0] as string);
+    return team ? [{ id: team.id, archived: team.archived }] : [];
+  }
+  if (/FROM "TeamMember" WHERE "teamId" = \$1 AND "userId" = \$2 FOR SHARE$/.test(sql)) {
+    rawLockLog.push('member:share');
+    const member = findMember(query.values[0] as string, query.values[1] as string);
+    return member ? [{ role: member.role }] : [];
+  }
+  if (/FROM "users" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    rawLockLog.push('user:update');
+    const user = usersById.get(query.values[0] as string);
+    return user ? [{ id: user.id }] : [];
+  }
+  if (/FROM "matches" m JOIN "match_teams" mt .* FOR UPDATE OF m$/.test(sql)) {
+    rawLockLog.push('matches:update');
+    const teamId = query.values[0] as string;
+    return [...matchesById.values()]
+      .filter((m) => m.status === 'propuesto' && findMatchTeams(m.id).some((link) => link.teamId === teamId))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map((m) => ({ id: m.id }));
+  }
+  throw new Error(`prismaMock: $queryRaw no soportado: ${sql}`);
+}
+
+export { prisma };
+
+export function __resetMockPrisma(): void {
+  usersByEmail.clear();
+  usersById.clear();
+  teamsById.clear();
+  teamMembersById.clear();
+  venuesById.clear();
+  matchesById.clear();
+  matchTeamsById.clear();
+  userComunasByKey.clear();
+  teamComunasByKey.clear();
+  loadComunasCatalog();
+  idCounter = 0;
+  teamCounter = 0;
+  memberCounter = 0;
+  venueCounter = 0;
+  matchCounter = 0;
+  createError = null;
+  rawLockLog.length = 0;
+  lockTimeoutSets = 0;
+  transactionOptions.length = 0;
+}
+
+/** Cantidad de `SET LOCAL lock_timeout` ejecutados (uno por transacción). */
+export function __lockTimeoutSets(): number {
+  return lockTimeoutSets;
+}
+
+/** Locks emulados por `$queryRaw`, en orden de llamada (SCRUM-43). */
+export function __rawLockLog(): string[] {
+  return [...rawLockLog];
+}
+
+/** Opciones recibidas por cada `$transaction` (SCRUM-43: maxWait/timeout). */
+export function __transactionOptions(): (object | undefined)[] {
+  return [...transactionOptions];
+}
+
+export function __storedUsers(): StoredUser[] {
+  return [...usersById.values()];
+}
+
+export function __storedUserByEmail(email: string): StoredUser | undefined {
+  return usersByEmail.get(email);
+}
+
+export function __storedTeams(): StoredTeam[] {
+  return [...teamsById.values()];
+}
+
+export function __storedTeamById(id: string): StoredTeam | undefined {
+  return teamsById.get(id);
+}
+
+export function __storedTeamMembers(): StoredTeamMember[] {
+  return [...teamMembersById.values()];
+}
+
+export function __storedVenues(): StoredVenue[] {
+  return [...venuesById.values()];
+}
+
+export function __storedVenueById(id: string): StoredVenue | undefined {
+  const venue = venuesById.get(id);
+  return venue ? { ...venue } : undefined;
+}
+
+export function __storedMatches(): StoredMatch[] {
+  return [...matchesById.values()];
+}
+
+export function __storedMatchById(id: string): StoredMatch | undefined {
+  const match = matchesById.get(id);
+  return match ? { ...match } : undefined;
+}
+
+export function __storedMatchTeams(): StoredMatchTeam[] {
+  return [...matchTeamsById.values()];
+}
+
+export function __storedComunas(): StoredComuna[] {
+  return [...comunasById.values()].map((comuna) => ({ ...comuna }));
+}
+
+export function __storedUserComunas(): StoredUserComuna[] {
+  return [...userComunasByKey.values()].map((link) => ({ ...link }));
+}
+
+export function __storedTeamComunas(): StoredTeamComuna[] {
+  return [...teamComunasByKey.values()].map((link) => ({ ...link }));
+}
+
+/** Siembra comunas de un usuario directamente (con chequeo de PK/FK). */
+export async function __seedUserComunas(userId: string, comunaIds: string[]): Promise<void> {
+  await prisma.userComuna.createMany({ data: comunaIds.map((comunaId) => ({ userId, comunaId })) });
+}
+
+/** Siembra comunas de un equipo directamente (con chequeo de PK/FK). */
+export async function __seedTeamComunas(teamId: string, comunaIds: string[]): Promise<void> {
+  await prisma.teamComuna.createMany({ data: comunaIds.map((comunaId) => ({ teamId, comunaId })) });
+}
+
+/** Siembra un usuario registrado directamente en el store (sin bcrypt). */
+export async function __seedUser(input: { email: string; nombre: string }): Promise<StoredUser> {
+  return prisma.user.create({
+    data: { email: input.email.toLowerCase(), passwordHash: 'mock-password-hash', nombre: input.nombre },
+  });
+}
+
+/** Siembra un equipo directamente en el store (bypassa la validación de app). */
+export function __seedTeam(
+  overrides: Partial<StoredTeam> & { name: string; sport: string },
+): StoredTeam {
+  teamCounter += 1;
+  const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + teamCounter * 1000);
+  const team: StoredTeam = {
+    id: overrides.id ?? `mock-team-${teamCounter}`,
+    name: overrides.name,
+    sport: overrides.sport,
+    logoUrl: overrides.logoUrl ?? null,
+    archived: overrides.archived ?? false,
+    createdAt,
+    updatedAt: overrides.updatedAt ?? createdAt,
+  };
+  teamsById.set(team.id, team);
+  return team;
+}
+
+/** Siembra una membresía directamente en el store (bypassa la validación de app). */
+export function __seedTeamMember(input: {
+  teamId: string;
+  userId: string;
+  role?: string;
+  joinedAt?: Date;
+}): StoredTeamMember {
+  memberCounter += 1;
+  const member: StoredTeamMember = {
+    id: `mock-member-${memberCounter}`,
+    teamId: input.teamId,
+    userId: input.userId,
+    role: input.role ?? 'jugador',
+    joinedAt: input.joinedAt ?? FIXED_JOINED_AT,
+  };
+  teamMembersById.set(member.id, member);
+  return member;
+}
+
+/** Siembra una cancha directamente en el store (bypassa la validación de app). */
+export function __seedVenue(overrides: {
+  id?: string;
+  name: string;
+  sports?: string[];
+  address?: string;
+  city?: string;
+  lat?: number | null;
+  lng?: number | null;
+  photos?: string[];
+  archived?: boolean;
+  ownerId: string;
+  comunaId?: string | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+}): StoredVenue {
+  assertVenueComunaFk(overrides.comunaId);
+  venueCounter += 1;
+  const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + venueCounter * 1000);
+  const venue: StoredVenue = {
+    id: overrides.id ?? `mock-venue-${venueCounter}`,
+    name: overrides.name,
+    sports: overrides.sports ?? ['futbol'],
+    address: overrides.address ?? 'Av. Siempre Viva 742',
+    city: overrides.city ?? 'Córdoba',
+    lat: overrides.lat ?? null,
+    lng: overrides.lng ?? null,
+    photos: overrides.photos ?? [],
+    archived: overrides.archived ?? false,
+    ownerId: overrides.ownerId,
+    comunaId: overrides.comunaId ?? null,
+    createdAt,
+    updatedAt: overrides.updatedAt ?? createdAt,
+  };
+  venuesById.set(venue.id, venue);
+  return venue;
+}
+
+/** Siembra un partido directamente en el store (bypassa la validación de app). */
+export function __seedMatch(overrides: {
+  id?: string;
+  sport?: string;
+  venueId: string;
+  startAt?: Date;
+  endAt?: Date;
+  status?: string;
+  ownerId: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}): StoredMatch {
+  matchCounter += 1;
+  const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
+  const match: StoredMatch = {
+    id: overrides.id ?? `mock-match-${matchCounter}`,
+    sport: overrides.sport ?? 'futbol',
+    venueId: overrides.venueId,
+    startAt: overrides.startAt ?? new Date('2026-11-01T18:00:00.000Z'),
+    endAt: overrides.endAt ?? new Date('2026-11-01T19:00:00.000Z'),
+    status: overrides.status ?? 'propuesto',
+    ownerId: overrides.ownerId,
+    createdAt,
+    updatedAt: overrides.updatedAt ?? createdAt,
+  };
+  matchesById.set(match.id, match);
+  return match;
+}
+
+/**
+ * Siembra un enlace match_teams directamente en el store (sin chequeo de PK).
+ * `side` omitido → null (partido legado de SCRUM-17).
+ */
+export function __seedMatchTeam(input: {
+  matchId: string;
+  teamId: string;
+  side?: string | null;
+}): StoredMatchTeam {
+  const link: StoredMatchTeam = { matchId: input.matchId, teamId: input.teamId, side: input.side ?? null };
+  matchTeamsById.set(`${link.matchId}\u0000${link.teamId}`, link);
+  return link;
+}

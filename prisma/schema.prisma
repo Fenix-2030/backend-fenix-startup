@@ -1,0 +1,175 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String       @id @default(cuid())
+  email              String       @unique
+  /// null = la cuenta entra solo con Google (SCRUM-14).
+  passwordHash       String?
+  nombre             String
+  createdAt          DateTime     @default(now())
+  /// `sub` estable de Google; único. null = sin Google vinculado.
+  googleSub          String?      @unique
+  /// Refresh tokens emitidos antes de este instante dejan de valer (al vincular Google).
+  sessionsValidAfter DateTime?
+  teams              TeamMember[]
+  venues             Venue[]
+  matches            Match[]
+  comunas            UserComuna[]
+
+  @@map("users")
+}
+
+model Team {
+  id         String       @id @default(cuid())
+  name       String
+  sport      String // "futbol" | "basquetbol" | "otro" (validado en app)
+  logoUrl    String?
+  archived   Boolean      @default(false)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  members    TeamMember[]
+  matchTeams MatchTeam[]
+  comunas    TeamComuna[]
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  userId   String
+  role     String   @default("jugador") // "capitan" | "jugador"
+  joinedAt DateTime @default(now())
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // SCRUM-31: además existe el índice único PARCIAL
+  //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
+  // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
+  // vive solo en prisma/migrations/20261022090000_unique_team_captain y el schema
+  // engine lo ignora (sin drift). Su violación llega como P2002 → 409 en teams/service.
+
+  @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
+  @@index([userId])
+}
+
+// SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los
+// tokens wire ('futbol'|'basquetbol'|'otro') se validan en la capa de servicio
+// (sin enum de Prisma para evitar migraciones de enum). Soft-delete = archived.
+model Venue {
+  id        String   @id @default(cuid())
+  name      String
+  sports    String[] // tokens wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  address   String
+  city      String
+  lat       Float?
+  lng       Float?
+  photos    String[] @default([])
+  archived  Boolean  @default(false)
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id])
+  // SCRUM-47 (SCRUM-41 · C): comuna del catálogo. NULL solo en canchas previas
+  // a la migración 20261023120000_venue_comuna (sin backfill): el POST la exige
+  // y el PATCH no permite quitarla. RESTRICT: el catálogo no se borra con referencias.
+  comunaId  String?
+  comuna    Comuna?  @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  matches   Match[]
+
+  @@index([ownerId])
+  @@index([city])
+  @@index([comunaId])
+  @@map("venues")
+}
+
+// SCRUM-17: partidos amistosos (match-path). status es String token wire
+// ("propuesto" | "confirmado" | "rechazado" | "cancelado", default propuesto;
+// terminales: rechazado y cancelado — SCRUM-39) sin enum de
+// Prisma (patrón SCRUM-15/16). `endAt > startAt` se valida en app (Prisma no
+// soporta CHECK). Cancelación = soft (status "cancelado", la fila se conserva).
+// FKs venue/owner: onDelete RESTRICT (default) — Venue y User usan soft-delete.
+model Match {
+  id        String      @id @default(cuid())
+  sport     String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  venueId   String
+  venue     Venue       @relation(fields: [venueId], references: [id])
+  startAt   DateTime
+  endAt     DateTime
+  status    String      @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
+  ownerId   String
+  owner     User        @relation(fields: [ownerId], references: [id])
+  teams     MatchTeam[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([venueId])
+  @@index([ownerId])
+  @@index([startAt])
+  @@map("matches")
+}
+
+// Join matches↔teams con PK compuesta: el mismo equipo no puede estar 2 veces
+// en el mismo partido (P2002). Cascade: si el partido o el equipo desaparece,
+// la relación se limpia sola (sin orphans).
+// SCRUM-39: `side` = lado persistido del equipo ("proponente" | "rival",
+// validado en app). NULL solo en partidos legados de SCRUM-17 (sin backfill).
+// El rival se identifica SIEMPRE por side, nunca por la capitanía actual.
+model MatchTeam {
+  matchId String
+  teamId  String
+  side    String? // "proponente" | "rival" | null (legado)
+  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team    Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([matchId, teamId])
+  @@index([teamId])
+  @@index([teamId, side])
+  @@map("match_teams")
+}
+
+// SCRUM-45 (SCRUM-41 · A): catálogo FIJO de las 52 comunas de la Región
+// Metropolitana. `id` es un slug ascii estable en minúsculas ("nunoa",
+// "san-miguel"); `nombre` lleva tildes ("Ñuñoa"). El catálogo se carga en la
+// propia migración (20261023090000_add_comunas) con INSERT … ON CONFLICT DO
+// NOTHING, así `migrate deploy` lo deja listo también en producción.
+model Comuna {
+  id     String       @id
+  nombre String
+  region String       @default("RM")
+  users  UserComuna[]
+  teams  TeamComuna[]
+  venues Venue[]
+
+  @@map("comunas")
+}
+
+// Comunas elegidas por el usuario (0..5, validado en app). Cascade desde el
+// usuario; RESTRICT desde la comuna (el catálogo no se borra con referencias).
+model UserComuna {
+  userId   String
+  comunaId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comuna   Comuna @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+
+  @@id([userId, comunaId])
+  @@index([comunaId])
+  @@map("user_comunas")
+}
+
+// Comunas del equipo: son las que cuentan para el match (decisión del founder,
+// SCRUM-41). Mismas FKs que user_comunas.
+model TeamComuna {
+  teamId   String
+  comunaId String
+  team     Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  comuna   Comuna @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+
+  @@id([teamId, comunaId])
+  @@index([comunaId])
+  @@map("team_comunas")
+}

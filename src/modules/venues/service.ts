@@ -1,0 +1,231 @@
+import { prisma } from '../../config/prisma';
+import { ApiError } from '../../utils/httpError';
+import { resolveComunas } from '../comunas/service';
+import {
+  toVenueDetail,
+  toVenueForTeamSummary,
+  toVenueSummary,
+  type VenueDetailView,
+  type VenueForTeamSummaryView,
+  type VenueRow,
+  type VenueSummaryView,
+} from './serialization';
+import { findTeamVenuePage } from './teamOrderQuery';
+import {
+  COMUNA_ID_FIELD,
+  QUERY_INVALID_MESSAGE,
+  VENUE_INVALID_MESSAGE,
+  type CreateVenueInput,
+  type ListVenuesQuery,
+  type UpdateVenueInput,
+} from './validation';
+
+const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
+const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acción';
+const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
+const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+
+/** Toda lectura que se serializa trae la comuna (SCRUM-47). */
+const WITH_COMUNA = { comuna: true } as const;
+
+export interface VenueListResult {
+  venues: VenueSummaryView[] | VenueForTeamSummaryView[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * Normaliza para búsqueda de ciudad: minúsculas + pliegue de acentos
+ * ('Córdoba' → 'cordoba'). El filtro `?city` es case- y accent-insensitive
+ * (AC-03 exige que `?city=Cordoba` matchee canchas de 'Córdoba'; el ILIKE de
+ * Postgres es solo case-insensitive y no pliega acentos). Se aplica en app
+ * sobre el resultado ya filtrado por SQL — el volumen MVP no lo justifica
+ * (nota del ticket: FTS/unaccent = issue futuro).
+ */
+export function normalizeCity(value: string): string {
+  return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+/** 400 `errors[{ field: 'comunaId', message: 'Comuna inválida: <id>' }]` si no está en el catálogo. */
+async function assertComunaExists(comunaId: string, invalidMessage: string): Promise<void> {
+  await resolveComunas(prisma, [comunaId], invalidMessage, COMUNA_ID_FIELD);
+}
+
+/**
+ * Servicio de canchas (SCRUM-16). Reglas de autorización (MVP):
+ * - Cualquier usuario autenticado registra canchas; el creador queda como owner.
+ * - Lectura: cualquiera ve canchas no archivadas; las archivadas solo su owner
+ *   (detalle) o vía includeArchived=true (listado, solo propias).
+ * - Solo el owner edita/archiva. No-owner en mutación → 403.
+ * - No existe o archivada ajena → 404 plano (sin leak de existencia).
+ * - Soft-delete: DELETE marca archived=true, nunca borra la fila.
+ * - SCRUM-47: la comuna debe existir en el catálogo (400 'Comuna inválida: <id>'
+ *   en el campo `comunaId`), verificado ANTES de escribir.
+ */
+export class VenuesService {
+  /** Crea la cancha con ownerId = usuario autenticado y devuelve el detalle. */
+  async create(input: CreateVenueInput, userId: string): Promise<VenueDetailView> {
+    await assertComunaExists(input.comunaId, VENUE_INVALID_MESSAGE);
+    const created = await prisma.venue.create({
+      data: {
+        name: input.name,
+        sports: input.sports,
+        address: input.address,
+        city: input.city,
+        lat: input.lat,
+        lng: input.lng,
+        photos: input.photos,
+        comunaId: input.comunaId,
+        ownerId: userId,
+      },
+    });
+    return this.getDetail(userId, created.id);
+  }
+
+  /**
+   * Listado filtrado y paginado, createdAt desc. Sin includeArchived: solo
+   * canchas no archivadas (de cualquier dueño). Con includeArchived: además
+   * las archivadas PROPIAS (las ajenas nunca se listan).
+   * SCRUM-47: `comunaId` filtra (400 si no está en el catálogo) y `forTeamId`
+   * delega en listForTeam (orden por comunas del equipo, en SQL).
+   */
+  async list(query: ListVenuesQuery, userId: string): Promise<VenueListResult> {
+    if (query.comunaId !== null) {
+      await assertComunaExists(query.comunaId, QUERY_INVALID_MESSAGE);
+    }
+    if (query.forTeamId !== null) {
+      return this.listForTeam(query, query.forTeamId, userId);
+    }
+    // Filtros exactos se resuelven en SQL; el contains de city (case+accent
+    // insensitive) se aplica en app sobre el resultado (ver normalizeCity).
+    const filters: Record<string, unknown>[] = [];
+    if (query.includeArchived) {
+      filters.push({ OR: [{ archived: false }, { ownerId: userId }] });
+    } else {
+      filters.push({ archived: false });
+    }
+    if (query.sport !== null) {
+      // String[] de Postgres: sin tabla join para el MVP (contrato congelado).
+      filters.push({ sports: { has: query.sport } });
+    }
+    if (query.comunaId !== null) {
+      filters.push({ comunaId: query.comunaId });
+    }
+    const where = filters.length > 0 ? { AND: filters } : {};
+    const rows = await prisma.venue.findMany({
+      where,
+      // Desempate por id (review SCRUM-47): mismo orden determinístico que la ruta forTeamId.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include: WITH_COMUNA,
+    });
+    const needle = query.city !== null ? normalizeCity(query.city) : null;
+    const filtered =
+      needle === null
+        ? rows
+        : rows.filter((venue) => normalizeCity(venue.city).includes(needle));
+    const total = filtered.length;
+    const page = filtered.slice(query.offset, query.offset + query.limit);
+    return {
+      venues: page.map(toVenueSummary),
+      total,
+      limit: query.limit,
+      offset: query.offset,
+    };
+  }
+
+  /**
+   * Listado con `forTeamId` (SCRUM-47). El usuario debe ser miembro (cualquier
+   * rol) de un equipo ACTIVO; si no → 404 plano (sin leak de existencia).
+   * Filtro, orden (comunas del equipo primero; dentro de cada grupo el orden
+   * actual, createdAt desc) y paginación van en SQL (findTeamVenuePage); acá
+   * solo se cargan las filas de la página por id y se respeta ese orden.
+   */
+  private async listForTeam(query: ListVenuesQuery, teamId: string, userId: string): Promise<VenueListResult> {
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    });
+    const team = membership ? await prisma.team.findUnique({ where: { id: teamId } }) : null;
+    if (!team || team.archived) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    const page = await findTeamVenuePage(prisma, {
+      teamId,
+      userId,
+      includeArchived: query.includeArchived,
+      sport: query.sport,
+      comunaId: query.comunaId,
+      cityNeedle: query.city !== null ? normalizeCity(query.city) : null,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    const ids = page.rows.map((row) => row.id);
+    const loaded =
+      ids.length > 0
+        ? await prisma.venue.findMany({ where: { id: { in: ids } }, include: WITH_COMUNA })
+        : [];
+    const byId = new Map(loaded.map((venue) => [venue.id, venue]));
+    const venues: VenueForTeamSummaryView[] = [];
+    for (const row of page.rows) {
+      const venue = byId.get(row.id);
+      if (venue) {
+        // Una cancha no se borra nunca (soft-delete); el guard es solo defensivo.
+        venues.push(toVenueForTeamSummary(venue, row.inTeamComunas));
+      }
+    }
+    return { venues, total: page.total, limit: query.limit, offset: query.offset };
+  }
+
+  /** Detalle visible: no archivada para cualquiera; archivada solo para el owner. */
+  async getDetail(userId: string, venueId: string): Promise<VenueDetailView> {
+    const venue = await prisma.venue.findUnique({ where: { id: venueId }, include: WITH_COMUNA });
+    if (!venue || (venue.archived && venue.ownerId !== userId)) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    const owner = await prisma.user.findUnique({ where: { id: venue.ownerId } });
+    return toVenueDetail(venue, owner);
+  }
+
+  /** Edición parcial (solo owner). Cancha archivada → 409. */
+  async update(userId: string, venueId: string, patch: UpdateVenueInput): Promise<VenueDetailView> {
+    const venue = await this.findOwned(userId, venueId);
+    if (venue.archived) {
+      throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+    }
+    if (patch.comunaId !== undefined) {
+      await assertComunaExists(patch.comunaId, VENUE_INVALID_MESSAGE);
+    }
+    const updated = await prisma.venue.update({ where: { id: venueId }, data: patch, include: WITH_COMUNA });
+    const owner = await prisma.user.findUnique({ where: { id: updated.ownerId } });
+    return toVenueDetail(updated, owner);
+  }
+
+  /**
+   * SOFT-DELETE idempotente: marca archived=true si no lo estaba (la fila y
+   * las fotos se conservan — prohibido hard-delete). Repetir → mismo 204.
+   */
+  async archive(userId: string, venueId: string): Promise<void> {
+    const venue = await this.findOwned(userId, venueId);
+    if (!venue.archived) {
+      await prisma.venue.update({ where: { id: venueId }, data: { archived: true } });
+    }
+  }
+
+  /**
+   * 404 si no existe · no-owner → 403 (o 404 si la cancha está archivada,
+   * para no leakear su existencia a ajenos).
+   */
+  private async findOwned(userId: string, venueId: string): Promise<VenueRow> {
+    const venue = await prisma.venue.findUnique({ where: { id: venueId } });
+    if (!venue) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    if (venue.ownerId !== userId) {
+      if (venue.archived) {
+        throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+      }
+      throw new ApiError(403, NOT_OWNER_MESSAGE);
+    }
+    return venue;
+  }
+}

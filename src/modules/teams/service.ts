@@ -1,0 +1,438 @@
+import { prisma } from '../../config/prisma';
+import { TX_OPTIONS } from '../../config/transactions';
+import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
+import { ApiError } from '../../utils/httpError';
+import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
+import { findRivals } from './rivalsRepository';
+import {
+  toMemberView,
+  toRivalView,
+  toTeamDetail,
+  toTeamSummary,
+  type MemberView,
+  type RivalsPageView,
+  type TeamDetailView,
+  type TeamMemberRow,
+  type TeamRow,
+  type TeamSummaryView,
+} from './serialization';
+import type { CreateTeamInput, MemberRole, RivalsQueryInput, UpdateTeamInput } from './validation';
+
+const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+/** Mismo message que el 400 de validación de routes.ts (comuna inexistente en el catálogo). */
+const TEAM_INVALID_MESSAGE = 'Datos de equipo inválidos';
+const NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede realizar esta acción';
+export const RIVALS_NOT_CAPTAIN_MESSAGE = 'Solo el capitán puede buscar rivales';
+const MEMBER_NOT_FOUND_MESSAGE = 'El usuario no es miembro del equipo';
+const EMAIL_NOT_REGISTERED_MESSAGE = 'No existe un usuario registrado con ese email';
+const ALREADY_MEMBER_MESSAGE = 'El usuario ya es miembro del equipo';
+export const CAPTAIN_SELF_MESSAGE = 'Transfiere la capitanía o elimina el equipo';
+export const CAPTAIN_TRANSFER_CONFLICT_MESSAGE =
+  'Otra transferencia de capitanía está en curso; recarga e intenta de nuevo';
+export const CAPTAIN_ONLY_BY_TRANSFER_MESSAGE =
+  'La capitanía solo cambia por transferencia: promueve a otro miembro a capitán';
+export const CANNOT_REMOVE_CAPTAIN_MESSAGE =
+  'No se puede quitar al capitán del equipo; recarga e intenta de nuevo';
+export const TEAM_HAS_UPCOMING_MATCHES_MESSAGE =
+  'El equipo tiene partidos confirmados próximos. Cancélalos (o pídele al organizador que los cancele) antes de archivarlo.';
+/** Nombre del índice único parcial (migración 20261022090000_unique_team_captain). */
+const CAPTAIN_INDEX_NAME = 'team_members_one_captain_per_team';
+
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * Servicio de equipos y membresías (SCRUM-15). Reglas de autorización:
+ * - Cualquier miembro: GET list/detalle (incluye equipos archivados).
+ * - Solo capitán: crear nada más que su rol en editar/archivar/miembros.
+ * - No-miembro: 404 plano (sin leak de existencia).
+ * - Mutaciones sobre equipos archivados: 404 (soft-delete efectivo).
+ * - Invariante "exactamente 1 capitán" garantizado en transacción y, desde
+ *   SCRUM-31, respaldado en DB por el índice único parcial
+ *   `team_members_one_captain_per_team` (violación P2002 → 409).
+ * - Carreras (SCRUM-31): las mutaciones de membresía bloquean la fila del
+ *   capitán solicitante y escriben condicionadas al rol; si no afectan filas
+ *   se relee para responder 404/409/403 (nunca 500 ni 0 capitanes).
+ */
+export class TeamsService {
+  /**
+   * Crea el equipo, al creador como capitán y (SCRUM-45) las comunas del
+   * equipo en UNA transacción. Comunas: las de `comunaIds` si vinieron
+   * (resueltas contra el catálogo ANTES de escribir: 400 sin filas creadas);
+   * si no, una copia de las del creador (pueden ser 0).
+   */
+  async create(input: CreateTeamInput, userId: string): Promise<TeamDetailView> {
+    const team = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const comunas = input.comunaIds
+        ? await resolveComunas(tx, input.comunaIds, TEAM_INVALID_MESSAGE)
+        : await userComunas(tx, userId);
+      const created = await tx.team.create({
+        data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl },
+      });
+      await tx.teamMember.create({
+        data: { teamId: created.id, userId, role: 'capitan' },
+      });
+      await replaceTeamComunas(
+        tx,
+        created.id,
+        comunas.map((comuna) => comuna.id),
+      );
+      return created;
+    }, TX_OPTIONS);
+    return this.getDetail(userId, team.id);
+  }
+
+  /** Equipos donde soy miembro; default excluye archivados; createdAt desc. */
+  async listMine(
+    userId: string,
+    includeArchived: boolean,
+  ): Promise<{ teams: TeamSummaryView[] }> {
+    const memberships = await prisma.teamMember.findMany({
+      where: { userId },
+      include: { team: true },
+    });
+    const rows: { team: TeamRow; myRole: string }[] = [];
+    for (const membership of memberships) {
+      if (!membership.team) {
+        continue; // inconsistencia defensiva (FK garantiza team)
+      }
+      if (!includeArchived && membership.team.archived) {
+        continue;
+      }
+      rows.push({ team: membership.team, myRole: membership.role });
+    }
+    rows.sort((a, b) => b.team.createdAt.getTime() - a.team.createdAt.getTime());
+    const comunasByTeam = await teamsComunas(
+      prisma,
+      rows.map((row) => row.team.id),
+    );
+    const teams: TeamSummaryView[] = [];
+    for (const row of rows) {
+      const memberCount = await prisma.teamMember.count({ where: { teamId: row.team.id } });
+      teams.push(toTeamSummary(row.team, memberCount, row.myRole, comunasByTeam.get(row.team.id) ?? []));
+    }
+    return { teams };
+  }
+
+  /** Detalle para miembros (incluidos equipos archivados); 404 plano si no. */
+  async getDetail(userId: string, teamId: string): Promise<TeamDetailView> {
+    const { team } = await this.requireMember(userId, teamId);
+    const members = await prisma.teamMember.findMany({
+      where: { teamId },
+      include: { user: { select: { id: true, email: true, nombre: true } } },
+      orderBy: { joinedAt: 'asc' },
+    });
+    const comunas = await teamsComunas(prisma, [teamId]);
+    return toTeamDetail(team, members, comunas.get(teamId) ?? []);
+  }
+
+  /**
+   * Edita el equipo (solo capitán). Sin `comunaIds`: igual que antes
+   * (SCRUM-15). Con `comunaIds` (SCRUM-45): en UNA transacción y en el orden
+   * global de locks (dbLocks): `FOR UPDATE` del equipo (404 si se archivó en
+   * paralelo; serializa PATCHs concurrentes y contra archivar), lock de mi
+   * capitanía (403 si una transferencia me degradó), resolución de comunas
+   * (400 sin escribir nada), campos escalares + `updatedAt` y reemplazo de
+   * team_comunas.
+   */
+  async update(userId: string, teamId: string, patch: UpdateTeamInput): Promise<TeamDetailView> {
+    await this.requireCaptain(userId, teamId);
+    const { comunaIds, ...fields } = patch;
+    if (comunaIds === undefined) {
+      await prisma.team.update({ where: { id: teamId }, data: fields });
+      return this.getDetail(userId, teamId);
+    }
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const team = await lockTeamForUpdate(tx, teamId);
+      if (!team || team.archived) {
+        throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+      }
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const comunas = await resolveComunas(tx, comunaIds, TEAM_INVALID_MESSAGE);
+      await tx.team.update({ where: { id: teamId }, data: { ...fields, updatedAt: new Date() } });
+      await replaceTeamComunas(
+        tx,
+        teamId,
+        comunas.map((comuna) => comuna.id),
+      );
+    }, TX_OPTIONS);
+    return this.getDetail(userId, teamId);
+  }
+
+  /**
+   * SOFT-DELETE (SCRUM-15) + efecto sobre partidos (SCRUM-43). En UNA
+   * interactive transaction y en este orden (ver orden global en dbLocks):
+   *   1. `FOR UPDATE` sobre la fila del equipo: espera a cualquier
+   *      accept/reject/propuesta en curso que lo involucre (toman `FOR SHARE`)
+   *      y bloquea a las que lleguen después hasta el COMMIT. Archivado (o
+   *      inexistente) bajo lock → 404, como el pre-chequeo.
+   *   2. Lock de mi membresía de capitán (403 si una transferencia me degradó).
+   *   3. Partido `confirmado` con `startAt > ahora` en cualquier lado → 409 y
+   *      NO cambia nada (rollback). Bajo el lock del paso 1 ningún partido del
+   *      equipo puede pasar a confirmado en paralelo.
+   *   4. Todos sus partidos `propuesto` (enviados o recibidos, cualquier
+   *      fecha) → `cancelado` (locks en orden de id + `updateMany`
+   *      condicionado a `status='propuesto'`).
+   *   5. `archived = true`.
+   * Confirmados pasados y terminales (rechazado/cancelado) no se tocan.
+   */
+  async archive(userId: string, teamId: string): Promise<void> {
+    await this.requireCaptain(userId, teamId);
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const team = await lockTeamForUpdate(tx, teamId);
+      if (!team || team.archived) {
+        throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+      }
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const upcomingConfirmed = await tx.match.count({
+        where: { status: 'confirmado', startAt: { gt: new Date() }, teams: { some: { teamId } } },
+      });
+      if (upcomingConfirmed > 0) {
+        throw new ApiError(409, TEAM_HAS_UPCOMING_MATCHES_MESSAGE);
+      }
+      await lockPendingMatchesOfTeam(tx, teamId);
+      await tx.match.updateMany({
+        where: { status: 'propuesto', teams: { some: { teamId } } },
+        data: { status: 'cancelado' },
+      });
+      await tx.team.update({ where: { id: teamId }, data: { archived: true } });
+    }, TX_OPTIONS);
+  }
+
+  /**
+   * Rivales sugeridos para `teamId` (SCRUM-46). Authz: 404 si el equipo no
+   * existe, está archivado o no soy miembro (mismo mensaje, sin leak); 403 si
+   * soy miembro pero no capitán. Candidatos, orden, búsqueda, paginación y
+   * `total` se resuelven en SQL (rivalsRepository); las comunas de la página
+   * se cargan en UNA consulta extra (sin N+1). Solo datos públicos del rival.
+   */
+  async searchRivals(userId: string, teamId: string, query: RivalsQueryInput): Promise<RivalsPageView> {
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    });
+    if (!membership) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    const team = await prisma.team.findUnique({ where: { id: teamId } });
+    if (!team || team.archived) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    if (membership.role !== 'capitan') {
+      throw new ApiError(403, RIVALS_NOT_CAPTAIN_MESSAGE);
+    }
+    const page = await findRivals({
+      teamId,
+      userId,
+      sport: team.sport,
+      search: query.search,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    const comunasByTeam = await teamsComunas(
+      prisma,
+      page.rows.map((row) => row.id),
+    );
+    return {
+      teams: page.rows.map((row) => toRivalView(row, comunasByTeam.get(row.id) ?? [])),
+      total: page.total,
+      limit: query.limit,
+      offset: query.offset,
+      teamHasComunas: page.teamHasComunas,
+    };
+  }
+
+  /** Agrega como jugador a un usuario YA registrado (resuelto por email). */
+  async addMember(userId: string, teamId: string, email: string): Promise<MemberView> {
+    await this.requireCaptain(userId, teamId);
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) {
+      throw new ApiError(404, EMAIL_NOT_REGISTERED_MESSAGE);
+    }
+    let member: TeamMemberRow;
+    try {
+      member = await prisma.teamMember.create({
+        data: { teamId, userId: user.id, role: 'jugador' },
+      });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ApiError(409, ALREADY_MEMBER_MESSAGE);
+      }
+      throw err;
+    }
+    return toMemberView({
+      ...member,
+      user: { id: user.id, email: user.email, nombre: user.nombre },
+    });
+  }
+
+  /**
+   * Cambia el rol de un miembro (SCRUM-31). La capitanía SOLO cambia por
+   * transferencia (promover a otro a `capitan`):
+   * - `jugador` sobre el capitán → 409 (sobre sí mismo, mensaje histórico);
+   *   sobre un jugador → idempotente, sin escritura.
+   * - Transferencia, en UNA transacción y en este orden (el índice único
+   *   parcial no admite 2 capitanes ni transitoriamente):
+   *   1. degradar al solicitante exigiendo que SIGA siendo capitán (bloquea su
+   *      fila; si una transferencia concurrente ya lo degradó, count=0 → 409);
+   *   2. promover al destino exigiendo que siga siendo `jugador`; count=0 →
+   *      se relee: 404 si ya no es miembro, 409 si no.
+   *   P2002 del índice de capitán (otro capitán promovido en carrera) → 409.
+   */
+  async changeRole(
+    userId: string,
+    teamId: string,
+    targetUserId: string,
+    role: MemberRole,
+  ): Promise<TeamDetailView> {
+    await this.requireCaptain(userId, teamId);
+    const target = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId: targetUserId } },
+    });
+    if (!target) {
+      throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+    }
+    if (target.role === role) {
+      return this.getDetail(userId, teamId); // idempotente
+    }
+    if (role === 'jugador') {
+      // El destino es capitán: degradarlo dejaría al equipo sin capitán.
+      throw new ApiError(
+        409,
+        targetUserId === userId ? CAPTAIN_SELF_MESSAGE : CAPTAIN_ONLY_BY_TRANSFER_MESSAGE,
+      );
+    }
+    try {
+      await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
+        const demoted = await tx.teamMember.updateMany({
+          where: { teamId, userId, role: 'capitan' },
+          data: { role: 'jugador' },
+        });
+        if (demoted.count !== 1) {
+          throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
+        }
+        const promoted = await tx.teamMember.updateMany({
+          where: { teamId, userId: targetUserId, role: 'jugador' },
+          data: { role: 'capitan' },
+        });
+        if (promoted.count !== 1) {
+          const current = await tx.teamMember.findUnique({
+            where: { teamId_userId: { teamId, userId: targetUserId } },
+          });
+          throw current
+            ? new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE)
+            : new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+        }
+      }, TX_OPTIONS);
+    } catch (err) {
+      if (isCaptainIndexViolation(err)) {
+        throw new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE);
+      }
+      throw err;
+    }
+    return this.getDetail(userId, teamId);
+  }
+
+  /**
+   * Quita a un jugador (SCRUM-31). En UNA transacción: bloquea la fila del
+   * solicitante exigiendo que siga siendo capitán (cierra la autorización
+   * desactualizada y serializa contra transferencias) y borra al destino solo
+   * si es `jugador`. Si no borró nada se relee: 404 si ya no es miembro
+   * (doble remove), 409 si ahora es capitán.
+   */
+  async removeMember(userId: string, teamId: string, targetUserId: string): Promise<void> {
+    await this.requireCaptain(userId, teamId);
+    if (targetUserId === userId) {
+      throw new ApiError(409, CAPTAIN_SELF_MESSAGE);
+    }
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      await this.lockCaptainMembership(tx, teamId, userId);
+      const removed = await tx.teamMember.deleteMany({
+        where: { teamId, userId: targetUserId, role: 'jugador' },
+      });
+      if (removed.count === 1) {
+        return;
+      }
+      const current = await tx.teamMember.findUnique({
+        where: { teamId_userId: { teamId, userId: targetUserId } },
+      });
+      if (!current) {
+        throw new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
+      }
+      throw new ApiError(409, CANNOT_REMOVE_CAPTAIN_MESSAGE);
+    }, TX_OPTIONS);
+  }
+
+  /**
+   * UPDATE no-op (`capitan`→`capitan`) sobre la fila del solicitante: toma el
+   * lock de fila y verifica, ya serializado, que siga siendo capitán (403 si
+   * una transferencia concurrente lo degradó). Mismo patrón que el
+   * `lockCaptainMembership` de matches (PR #6), duplicado a propósito.
+   */
+  private async lockCaptainMembership(tx: Tx, teamId: string, userId: string): Promise<void> {
+    const locked = await tx.teamMember.updateMany({
+      where: { teamId, userId, role: 'capitan' },
+      data: { role: 'capitan' },
+    });
+    if (locked.count !== 1) {
+      throw new ApiError(403, NOT_CAPTAIN_MESSAGE);
+    }
+  }
+
+  private async requireMember(userId: string, teamId: string): Promise<{ team: TeamRow }> {
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    });
+    if (!membership) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    const team = await prisma.team.findUnique({ where: { id: teamId } });
+    if (!team) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    return { team };
+  }
+
+  /** 404 si no soy miembro (o no existe) · 403 si no soy capitán · 404 si archivado. */
+  private async requireCaptain(userId: string, teamId: string): Promise<void> {
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    });
+    if (!membership) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    if (membership.role !== 'capitan') {
+      throw new ApiError(403, NOT_CAPTAIN_MESSAGE);
+    }
+    const team = await prisma.team.findUnique({ where: { id: teamId } });
+    if (!team) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+    if (team.archived) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
+  }
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
+}
+
+/**
+ * P2002 producido por el índice único parcial de capitán. Prisma 6 reporta
+ * `meta.target = ["teamId"]` (verificado contra PG17); se acepta también el
+ * nombre del índice por si una versión futura lo reporta así.
+ */
+function isCaptainIndexViolation(err: unknown): boolean {
+  if (!isUniqueConstraintError(err)) {
+    return false;
+  }
+  const target = (err as { meta?: { target?: unknown } }).meta?.target;
+  if (Array.isArray(target)) {
+    return target.length === 1 && target[0] === 'teamId';
+  }
+  return typeof target === 'string' && target.includes(CAPTAIN_INDEX_NAME);
+}

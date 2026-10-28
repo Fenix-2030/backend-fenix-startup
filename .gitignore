@@ -1,0 +1,16 @@
+# Dependencias
+node_modules/
+
+# Build
+dist/
+coverage/
+
+# Env (nunca commitear secretos)
+.env*
+!.env.example
+
+# Logs
+*.log
+
+# Worktrees de agentes
+_wt/

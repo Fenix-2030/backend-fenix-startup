@@ -1,0 +1,35 @@
+# SCRUM-55 · Entorno de PRUEBAS gratis en Render (Blueprint).
+# Producción real sigue en Heroku (Procfile, docs/DEPLOY.md). Guía: docs/STAGING.md.
+services:
+  - type: web
+    name: fenix-backend-pruebas
+    runtime: node
+    plan: free
+    # Virginia: misma zona que la base en Neon (AWS us-east-1).
+    region: virginia
+    # Cada merge a develop se despliega solo en el entorno de pruebas.
+    branch: develop
+    autoDeploy: true
+    # El plan free no tiene pre-deploy: la validación de config y las
+    # migraciones corren al final del build. Si fallan, Render no publica la
+    # versión nueva y sigue sirviendo la anterior.
+    buildCommand: npm run render-build
+    startCommand: node dist/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      # Neon → Connection string DIRECTA (sin "-pooler"), con ?sslmode=require.
+      - key: DATABASE_URL
+        sync: false
+      # Render genera un valor aleatorio largo la primera vez.
+      - key: JWT_SECRET
+        generateValue: true
+      # URL exacta del frontend en Netlify, sin "/" final.
+      - key: CORS_ORIGINS
+        sync: false
+      # Client ID web de Google (público).
+      - key: GOOGLE_CLIENT_ID
+        value: 441321116933-044ueh8fumqcc94aluv0b1urfj4pqtap.apps.googleusercontent.com

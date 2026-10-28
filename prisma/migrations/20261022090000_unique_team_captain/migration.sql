@@ -1,0 +1,51 @@
+-- SCRUM-31: integridad de capitanía — a lo sumo 1 capitán por equipo a nivel DB.
+-- Hallazgo de code-review de PR #3 (SCRUM-15): dos transferencias de capitanía
+-- concurrentes (READ COMMITTED) podían dejar 2 capitanes; el invariante solo se
+-- validaba en la app. Este índice único PARCIAL lo hace cumplir Postgres; la app
+-- traduce la violación (Prisma P2002) a 409.
+--
+-- Aditiva y reversible (no toca datos ni columnas).
+--   UP:   este archivo.
+--   DOWN: DROP INDEX IF EXISTS "team_members_one_captain_per_team";
+--
+-- PRE-DEPLOY (obligatorio): el CREATE UNIQUE INDEX falla si ya hay equipos con
+-- más de un capitán. Verificar que esta query devuelva 0 filas antes de deployar:
+--   SELECT "teamId", COUNT(*) AS capitanes
+--     FROM "TeamMember" WHERE "role" = 'capitan'
+--    GROUP BY "teamId" HAVING COUNT(*) > 1;
+-- Corrección (conserva como capitán al de "joinedAt" más antiguo; desempata por id):
+--   UPDATE "TeamMember" tm SET "role" = 'jugador'
+--     FROM (SELECT "id", ROW_NUMBER() OVER (PARTITION BY "teamId"
+--                  ORDER BY "joinedAt", "id") AS rn
+--             FROM "TeamMember" WHERE "role" = 'capitan') c
+--    WHERE tm."id" = c."id" AND c.rn > 1;
+-- Control complementario (el índice NO lo impide): equipos sin capitán.
+--   SELECT t."id", t."name" FROM "Team" t
+--    WHERE NOT EXISTS (SELECT 1 FROM "TeamMember" m
+--                       WHERE m."teamId" = t."id" AND m."role" = 'capitan');
+-- (se corrigen promoviendo a mano a un miembro, p. ej. el de "joinedAt" más antiguo).
+--
+-- LOCK: CREATE UNIQUE INDEX sin CONCURRENTLY toma un lock SHARE sobre
+-- "TeamMember" mientras construye el índice (bloquea INSERT/UPDATE/DELETE, no
+-- lecturas). Aceptable con el volumen actual (segundos o menos). Si la tabla
+-- crece mucho, crear el índice CONCURRENTLY a mano antes del deploy y marcar
+-- esta migración como aplicada (`npx prisma migrate resolve --applied …`).
+--
+-- RECUPERACIÓN si el deploy falla (p. ej. por duplicados): `migrate deploy`
+-- corta con P3018, deja la migración como fallida y los deploys siguientes
+-- cortan con P3009 (procedimiento ensayado contra PG17).
+-- Es una única sentencia: si falla no deja índice a medias, así que basta con:
+--   1. corregir los datos (UPDATE de arriba) y verificar con la query PRE-DEPLOY;
+--   2. npx prisma migrate resolve --rolled-back 20261022090000_unique_team_captain
+--   3. npx prisma migrate deploy
+--
+-- Prisma 6 NO modela índices parciales en schema.prisma: el índice vive solo en
+-- SQL (ver comentario en el modelo TeamMember). Verificado con Prisma 6.19.3:
+-- el schema engine IGNORA este índice — `migrate diff` (migraciones↔schema,
+-- DB↔schema, migraciones↔DB) reporta "empty migration"/"No difference" y
+-- `db pull` no lo introspecta. Es decir: no hay drift ni DROP propuesto, pero
+-- tampoco lo regenera nadie: no borrar este archivo ni "squashear" migraciones
+-- sin preservar este CREATE a mano.
+
+-- CreateIndex
+CREATE UNIQUE INDEX "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan';

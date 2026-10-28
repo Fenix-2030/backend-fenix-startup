@@ -1,0 +1,188 @@
+import {
+  MATCH_STATUSES,
+  validateCreateMatch,
+  validateListMatchesQuery,
+} from '../../../src/modules/matches/validation';
+import * as validationModule from '../../../src/modules/matches/validation';
+
+const NOW = new Date('2026-10-20T12:00:00.000Z');
+const VALID_START = '2030-01-15T18:00:00.000Z';
+const VALID_END = '2030-01-15T19:00:00.000Z';
+
+const VALID_BODY = {
+  sport: 'futbol',
+  venueId: 'venue-123',
+  startAt: VALID_START,
+  endAt: VALID_END,
+  proposerTeamId: 'team-a',
+  rivalTeamId: 'team-b',
+};
+
+function fields(errors: { field: string }[]): string[] {
+  return errors.map((e) => e.field);
+}
+
+describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
+  it('acepta el body válido y devuelve Dates parseadas', () => {
+    const { errors, value } = validateCreateMatch(VALID_BODY, NOW);
+
+    expect(errors).toEqual([]);
+    expect(value).toEqual({
+      sport: 'futbol',
+      venueId: 'venue-123',
+      startAt: new Date(VALID_START),
+      endAt: new Date(VALID_END),
+      proposerTeamId: 'team-a',
+      rivalTeamId: 'team-b',
+    });
+  });
+
+  it('usa el reloj real por default', () => {
+    expect(validateCreateMatch(VALID_BODY).value).not.toBeNull();
+  });
+
+  it('acepta offset numérico de ISO 8601 (no solo Z)', () => {
+    const { value } = validateCreateMatch(
+      { ...VALID_BODY, startAt: '2030-01-15T15:00:00-03:00', endAt: '2030-01-15T16:00:00-03:00' },
+      NOW,
+    );
+
+    expect(value?.startAt.toISOString()).toBe('2030-01-15T18:00:00.000Z');
+  });
+
+  it('rechaza startAt exactamente en `now` (estrictamente futuro)', () => {
+    const { errors, value } = validateCreateMatch(
+      { ...VALID_BODY, startAt: '2026-10-20T12:00:00.000Z', endAt: '2026-10-20T13:00:00.000Z' },
+      NOW,
+    );
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toEqual(['startAt']);
+  });
+
+  it.each([
+    { desc: 'sin tiempo', raw: '2030-01-15' },
+    { desc: 'sin segundos', raw: '2030-01-15T18:00Z' },
+    { desc: 'sin zona', raw: '2030-01-15T18:00:00' },
+    { desc: 'fecha de calendario inexistente', raw: '2030-13-45T18:00:00.000Z' },
+    { desc: 'string no fecha', raw: 'mañana' },
+    { desc: 'no string', raw: 42 },
+  ])('rechaza startAt $desc con error en startAt', ({ raw }) => {
+    const { errors, value } = validateCreateMatch({ ...VALID_BODY, startAt: raw }, NOW);
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toContain('startAt');
+  });
+
+  it.each([
+    { desc: 'endAt anterior', endAt: '2030-01-15T17:00:00.000Z' },
+    { desc: 'endAt igual a startAt', endAt: VALID_START },
+    { desc: 'endAt no ISO', endAt: 'x' },
+  ])('rechaza $desc con error en endAt', ({ endAt }) => {
+    const { errors, value } = validateCreateMatch({ ...VALID_BODY, endAt }, NOW);
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toEqual(['endAt']);
+  });
+
+  it.each([
+    { desc: 'proposerTeamId ausente', patch: { proposerTeamId: undefined }, field: 'proposerTeamId' },
+    { desc: 'proposerTeamId malformado', patch: { proposerTeamId: '../a' }, field: 'proposerTeamId' },
+    { desc: 'proposerTeamId no string', patch: { proposerTeamId: ['a'] }, field: 'proposerTeamId' },
+    { desc: 'rivalTeamId ausente', patch: { rivalTeamId: undefined }, field: 'rivalTeamId' },
+    { desc: 'rivalTeamId demasiado largo', patch: { rivalTeamId: 'x'.repeat(65) }, field: 'rivalTeamId' },
+    { desc: 'mismo id en los dos lados', patch: { rivalTeamId: 'team-a' }, field: 'rivalTeamId' },
+    { desc: 'teamIds presente', patch: { teamIds: ['team-a', 'team-b'] }, field: 'teamIds' },
+    { desc: 'teamIds presente aunque sea null', patch: { teamIds: null }, field: 'teamIds' },
+  ])('rechaza $desc con error en $field', ({ patch, field }) => {
+    const { errors, value } = validateCreateMatch({ ...VALID_BODY, ...patch }, NOW);
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toEqual([field]);
+  });
+
+  it('acumula errors por campo cuando fallan varios a la vez', () => {
+    const { errors, value } = validateCreateMatch(
+      { sport: 'tenis', venueId: '../etc', startAt: 'x', endAt: 'y', teamIds: [] },
+      NOW,
+    );
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toEqual(
+      expect.arrayContaining(['sport', 'venueId', 'proposerTeamId', 'rivalTeamId', 'teamIds', 'startAt', 'endAt']),
+    );
+  });
+
+  it.each([null, undefined, 'string', 42])('body no objeto (%p) → errores, sin lanzar', (body) => {
+    const { errors, value } = validateCreateMatch(body, NOW);
+
+    expect(value).toBeNull();
+    expect(errors.length).toBeGreaterThan(0);
+  });
+});
+
+describe('validateListMatchesQuery (SCRUM-39, AC-17)', () => {
+  it('sin params → defaults scope=all, status=null, limit=20, offset=0', () => {
+    expect(validateListMatchesQuery({})).toEqual({
+      errors: [],
+      value: { scope: 'all', status: null, limit: 20, offset: 0 },
+    });
+  });
+
+  it('query no objeto → defaults', () => {
+    expect(validateListMatchesQuery(undefined).value).toEqual({ scope: 'all', status: null, limit: 20, offset: 0 });
+  });
+
+  it.each(['all', 'received', 'sent'])('acepta scope=%s', (scope) => {
+    expect(validateListMatchesQuery({ scope }).value?.scope).toBe(scope);
+  });
+
+  it('el enum de status es el completo (incluye rechazado)', () => {
+    expect(MATCH_STATUSES).toEqual(['propuesto', 'confirmado', 'rechazado', 'cancelado']);
+    for (const status of MATCH_STATUSES) {
+      expect(validateListMatchesQuery({ status }).value?.status).toBe(status);
+    }
+  });
+
+  it.each([
+    { limit: '1', offset: '0' },
+    { limit: '50', offset: '999' },
+    { limit: '007', offset: '00' },
+  ])('acepta limit=$limit offset=$offset', ({ limit, offset }) => {
+    const { value } = validateListMatchesQuery({ limit, offset });
+    expect(value?.limit).toBe(Number(limit));
+    expect(value?.offset).toBe(Number(offset));
+  });
+
+  it.each([
+    { query: { scope: 'x' }, field: 'scope' },
+    { query: { scope: ['all', 'sent'] }, field: 'scope' },
+    { query: { status: 'X' }, field: 'status' },
+    { query: { status: ['propuesto'] }, field: 'status' },
+    { query: { limit: '0' }, field: 'limit' },
+    { query: { limit: '51' }, field: 'limit' },
+    { query: { limit: '-1' }, field: 'limit' },
+    { query: { limit: '1e1' }, field: 'limit' },
+    { query: { limit: ' 5' }, field: 'limit' },
+    { query: { limit: '' }, field: 'limit' },
+    { query: { limit: ['1', '2'] }, field: 'limit' },
+    { query: { offset: '-1' }, field: 'offset' },
+    { query: { offset: '1.5' }, field: 'offset' },
+    { query: { offset: '2147483648' }, field: 'offset' },
+    { query: { offset: '99999999999' }, field: 'offset' },
+  ])('rechaza $query con error en $field', ({ query, field }) => {
+    const { errors, value } = validateListMatchesQuery(query);
+
+    expect(value).toBeNull();
+    expect(fields(errors)).toEqual([field]);
+  });
+
+  it('acumula errores de varios params', () => {
+    const { errors } = validateListMatchesQuery({ scope: 'x', status: 'y', limit: '0', offset: '-1' });
+    expect(fields(errors)).toEqual(['scope', 'status', 'limit', 'offset']);
+  });
+
+  it('la validación de update (PATCH) fue eliminada (AC-12)', () => {
+    expect('validateUpdateMatch' in validationModule).toBe(false);
+  });
+});
