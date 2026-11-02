@@ -63,6 +63,12 @@ async function assertComunaExists(comunaId: string, invalidMessage: string): Pro
  * - SCRUM-47: la comuna debe existir en el catálogo (400 'Comuna inválida: <id>'
  *   en el campo `comunaId`), verificado ANTES de escribir.
  */
+/**
+ * SCRUM-33 (6): del dueño solo se leen los campos que se serializan; nunca se
+ * carga `passwordHash` ni otros datos de la cuenta en memoria.
+ */
+const OWNER_SELECT = { id: true, email: true, nombre: true } as const;
+
 export class VenuesService {
   /** Crea la cancha con ownerId = usuario autenticado y devuelve el detalle. */
   async create(input: CreateVenueInput, userId: string): Promise<VenueDetailView> {
@@ -182,7 +188,7 @@ export class VenuesService {
     if (!venue || (venue.archived && venue.ownerId !== userId)) {
       throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
     }
-    const owner = await prisma.user.findUnique({ where: { id: venue.ownerId } });
+    const owner = await prisma.user.findUnique({ where: { id: venue.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(venue, owner);
   }
 
@@ -195,8 +201,21 @@ export class VenuesService {
     if (patch.comunaId !== undefined) {
       await assertComunaExists(patch.comunaId, VENUE_INVALID_MESSAGE);
     }
-    const updated = await prisma.venue.update({ where: { id: venueId }, data: patch, include: WITH_COMUNA });
-    const owner = await prisma.user.findUnique({ where: { id: updated.ownerId } });
+    // SCRUM-33 (3): escritura condicional. Si un DELETE concurrente archivó la
+    // cancha entre la lectura de arriba y esta escritura, no se edita una cancha
+    // archivada: count 0 → el mismo 409 que si ya estuviera archivada al leer.
+    const { count } = await prisma.venue.updateMany({
+      where: { id: venueId, ownerId: userId, archived: false },
+      data: patch,
+    });
+    if (count === 0) {
+      throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+    }
+    const updated = await prisma.venue.findUnique({ where: { id: venueId }, include: WITH_COMUNA });
+    if (!updated) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    const owner = await prisma.user.findUnique({ where: { id: updated.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(updated, owner);
   }
 

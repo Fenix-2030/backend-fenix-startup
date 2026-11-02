@@ -258,6 +258,10 @@ interface MockClient {
       data: Partial<StoredVenue>;
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes>;
+    updateMany(args: {
+      where: { id: string; ownerId?: string; archived?: boolean };
+      data: Partial<StoredVenue>;
+    }): Promise<{ count: number }>;
     count(args: { where?: Record<string, unknown> }): Promise<number>;
   };
   match: {
@@ -959,6 +963,33 @@ const prisma: MockClient = {
       Object.assign(venue, args.data);
       venue.updatedAt = FIXED_UPDATED_AT;
       return venueOut(venue, args.include);
+    },
+    /**
+     * SCRUM-33: escritura condicional del PATCH. Soporta SOLO las claves que usa
+     * el servicio (id, ownerId, archived); cualquier otra LANZA (fail-closed).
+     */
+    async updateMany(args: {
+      where: { id: string; ownerId?: string; archived?: boolean };
+      data: Partial<StoredVenue>;
+    }): Promise<{ count: number }> {
+      const allowed = new Set(['id', 'ownerId', 'archived']);
+      for (const key of Object.keys(args.where)) {
+        if (!allowed.has(key)) {
+          throw new Error(`prismaMock.venue.updateMany: filtro no soportado "${key}"`);
+        }
+      }
+      const venue = venuesById.get(args.where.id);
+      if (
+        !venue ||
+        (args.where.ownerId !== undefined && venue.ownerId !== args.where.ownerId) ||
+        (args.where.archived !== undefined && venue.archived !== args.where.archived)
+      ) {
+        return { count: 0 };
+      }
+      assertVenueComunaFk(args.data.comunaId);
+      Object.assign(venue, args.data);
+      venue.updatedAt = FIXED_UPDATED_AT;
+      return { count: 1 };
     },
     async count(args: { where?: Record<string, unknown> }): Promise<number> {
       return filterVenues(args.where).length;

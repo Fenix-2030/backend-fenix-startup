@@ -229,4 +229,40 @@ describe('GET /api/venues (SCRUM-16, AC-03)', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ venues: [], total: 0, limit: 20, offset: 0 });
   });
+
+  it('SCRUM-33: ?city combinado con limit/offset filtra ANTES de paginar (total = coincidencias, no filas)', async () => {
+    seedFixture();
+
+    const first = await request(app).get('/api/venues?city=Cordoba&limit=1').set('Authorization', bearer(me));
+    const second = await request(app).get('/api/venues?city=Cordoba&limit=1&offset=1').set('Authorization', bearer(me));
+    const beyond = await request(app).get('/api/venues?city=Cordoba&limit=1&offset=2').set('Authorization', bearer(me));
+
+    expect(first.status).toBe(200);
+    expect(first.body.data.venues.map((v: { id: string }) => v.id)).toEqual(['venue-c']);
+    expect(first.body.data.total).toBe(2);
+    expect(second.body.data.venues.map((v: { id: string }) => v.id)).toEqual(['venue-a']);
+    expect(second.body.data.total).toBe(2);
+    expect(beyond.body.data.venues).toEqual([]);
+    expect(beyond.body.data.total).toBe(2);
+  });
+
+  it('SCRUM-33: ?city de más de 100 caracteres → 400 con error en city', async () => {
+    const res = await request(app)
+      .get(`/api/venues?city=${'a'.repeat(101)}`)
+      .set('Authorization', bearer(me));
+
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toEqual([{ field: 'city', message: 'city admite hasta 100 caracteres' }]);
+  });
+
+  it('SCRUM-33: ?city de exactamente 100 caracteres se acepta (sin coincidencias)', async () => {
+    seedFixture();
+
+    const res = await request(app)
+      .get(`/api/venues?city=${'a'.repeat(100)}`)
+      .set('Authorization', bearer(me));
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.total).toBe(0);
+  });
 });

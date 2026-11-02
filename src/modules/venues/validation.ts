@@ -75,6 +75,7 @@ export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "
 export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
 export const OFFSET_QUERY_ERROR = 'offset debe ser un entero mayor o igual a 0';
 export const CITY_QUERY_ERROR = 'city debe ser un texto';
+export const CITY_QUERY_LENGTH_ERROR = `city admite hasta ${CITY_MAX_LENGTH} caracteres`;
 export const COMUNA_ID_FIELD = 'comunaId';
 export const COMUNA_REQUIRED_ERROR = 'Elige la comuna de la cancha';
 export const FOR_TEAM_ID_QUERY_ERROR = 'forTeamId debe ser un id de equipo válido';
@@ -342,7 +343,13 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
       errors.push({ field: 'city', message: CITY_QUERY_ERROR });
     } else {
       const trimmed = cityRaw.trim();
-      city = trimmed.length > 0 ? trimmed : null; // vacío = sin filtro (leniente)
+      if (trimmed.length > CITY_MAX_LENGTH) {
+        // SCRUM-33 (7): mismo tope que el campo city de la cancha; un filtro más
+        // largo no puede coincidir con nada y solo cuesta CPU (filtro en app).
+        errors.push({ field: 'city', message: CITY_QUERY_LENGTH_ERROR });
+      } else {
+        city = trimmed.length > 0 ? trimmed : null; // vacío = sin filtro (leniente)
+      }
     }
   }
 
