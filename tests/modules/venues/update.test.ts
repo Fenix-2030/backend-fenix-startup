@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { bearer, createTestApp, seedUser, type TestUser } from '../../helpers/venuesTestUtils';
-import { __resetMockPrisma, __seedVenue, __storedVenueById } from '../../helpers/prismaMock';
+import { __resetMockPrisma, __seedVenue, __storedVenueById, prisma } from '../../helpers/prismaMock';
 
 describe('PATCH /api/venues/:venueId (SCRUM-16, AC-05)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -161,5 +161,45 @@ describe('PATCH /api/venues/:venueId (SCRUM-16, AC-05)', () => {
       expect.arrayContaining([expect.objectContaining({ field: 'sports' })]),
     );
     expect(__storedVenueById('venue-a')?.sports).toEqual(['futbol']);
+  });
+
+  it('SCRUM-33: un DELETE que archiva la cancha entre la lectura y la escritura del PATCH → 409 y no se edita', async () => {
+    seedVenue();
+    // Simula la carrera: justo antes de la escritura condicional, otro request archiva la cancha.
+    const original = prisma.venue.updateMany.bind(prisma.venue);
+    const spy = jest.spyOn(prisma.venue, 'updateMany').mockImplementationOnce(async (args) => {
+      await prisma.venue.update({ where: { id: 'venue-a' }, data: { archived: true } });
+      return original(args);
+    });
+
+    const res = await request(app)
+      .patch('/api/venues/venue-a')
+      .set('Authorization', bearer(owner))
+      .send({ name: 'Editada en carrera' });
+
+    expect(res.status).toBe(409);
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'venue-a', ownerId: owner.id, archived: false } }),
+    );
+    expect(__storedVenueById('venue-a')?.name).toBe('Cancha Los Robles');
+    spy.mockRestore();
+  });
+
+  it('SCRUM-33: el detalle devuelto no carga datos de la cuenta del dueño más allá de id, email y nombre', async () => {
+    seedVenue();
+    const spy = jest.spyOn(prisma.user, 'findUnique');
+
+    const res = await request(app)
+      .patch('/api/venues/venue-a')
+      .set('Authorization', bearer(owner))
+      .send({ name: 'Otro Nombre' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.owner).toEqual({ id: owner.id, email: 'owner@fenix.app', nombre: 'Dueño Cancha' });
+    expect(spy).toHaveBeenLastCalledWith({
+      where: { id: owner.id },
+      select: { id: true, email: true, nombre: true },
+    });
+    spy.mockRestore();
   });
 });
