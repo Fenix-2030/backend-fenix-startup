@@ -2,9 +2,10 @@ generator client {
   provider = "prisma-client-js"
 }
 
+// SCRUM-62 (Prisma 7): la URL ya no va acá. Migrate la toma de prisma.config.ts
+// y la app la pasa al PrismaClient con el adapter de pg (src/config/prisma.ts).
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 model User {
