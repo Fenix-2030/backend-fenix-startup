@@ -93,7 +93,7 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
 
   it('FKs: CASCADE desde users/Team, RESTRICT desde comunas', async () => {
     const fks = await prisma.$queryRaw<{ conname: string; confdeltype: string }[]>`
-      SELECT conname, confdeltype FROM pg_constraint
+      SELECT conname, confdeltype::text AS confdeltype FROM pg_constraint
       WHERE contype = 'f' AND conrelid IN ('"user_comunas"'::regclass, '"team_comunas"'::regclass)
       ORDER BY conname`;
     expect(fks).toEqual([
