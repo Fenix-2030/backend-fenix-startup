@@ -1,5 +1,7 @@
 import {
+  END_AT_ERROR,
   MATCH_STATUSES,
+  START_AT_ERROR,
   validateCreateMatch,
   validateListMatchesQuery,
 } from '../../../src/modules/matches/validation';
@@ -72,6 +74,52 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
 
     expect(value).toBeNull();
     expect(fields(errors)).toContain('startAt');
+  });
+
+  describe('fechas inexistentes sin rollover de JS (SCRUM-90)', () => {
+    it.each([
+      { desc: '30-feb', raw: '2030-02-30T19:00:00.000Z' },
+      { desc: '31-abr', raw: '2030-04-31T19:00:00.000Z' },
+      { desc: '29-feb de año no bisiesto (2031)', raw: '2031-02-29T19:00:00.000Z' },
+      { desc: 'hora 24:30', raw: '2030-01-15T24:30:00.000Z' },
+      { desc: 'hora 24:00 (rollover al día siguiente)', raw: '2030-01-15T24:00:00.000Z' },
+      { desc: '30-feb con offset numérico', raw: '2030-02-30T19:00:00-03:00' },
+      { desc: '31-abr con offset positivo', raw: '2030-04-31T01:00:00+05:30' },
+    ])('rechaza startAt $desc con el mismo error de formato', ({ raw }) => {
+      const { errors, value } = validateCreateMatch(
+        { ...VALID_BODY, startAt: raw, endAt: '2030-06-01T19:00:00.000Z' },
+        NOW,
+      );
+
+      expect(value).toBeNull();
+      expect(errors).toEqual([{ field: 'startAt', message: START_AT_ERROR }]);
+    });
+
+    it.each([
+      { desc: '30-feb', raw: '2030-02-30T20:00:00.000Z' },
+      { desc: '31-abr', raw: '2030-04-31T20:00:00.000Z' },
+      { desc: '29-feb de año no bisiesto (2031)', raw: '2031-02-29T20:00:00.000Z' },
+      { desc: 'hora 24:30', raw: '2030-01-15T24:30:00.000Z' },
+      { desc: 'hora 24:00 (rollover al día siguiente)', raw: '2030-01-15T24:00:00.000Z' },
+    ])('rechaza endAt $desc con el mismo error de formato', ({ raw }) => {
+      const { errors, value } = validateCreateMatch({ ...VALID_BODY, endAt: raw }, NOW);
+
+      expect(value).toBeNull();
+      expect(errors).toEqual([{ field: 'endAt', message: END_AT_ERROR }]);
+    });
+
+    it.each([
+      { desc: '29-feb de año bisiesto (2032)', start: '2032-02-29T19:00:00.000Z', end: '2032-02-29T20:30:00.000Z' },
+      { desc: '31-dic 23:30', start: '2030-12-31T23:30:00.000Z', end: '2031-01-01T00:30:00.000Z' },
+      { desc: 'offset que cruza el día en UTC', start: '2030-02-28T22:00:00-03:00', end: '2030-02-28T23:00:00-03:00' },
+      { desc: 'offset positivo que retrocede el día en UTC', start: '2030-03-01T01:00:00+05:30', end: '2030-03-01T02:00:00+05:30' },
+    ])('acepta la fecha límite válida $desc sin alterarla', ({ start, end }) => {
+      const { errors, value } = validateCreateMatch({ ...VALID_BODY, startAt: start, endAt: end }, NOW);
+
+      expect(errors).toEqual([]);
+      expect(value?.startAt.getTime()).toBe(new Date(start).getTime());
+      expect(value?.endAt.getTime()).toBe(new Date(end).getTime());
+    });
   });
 
   it.each([
