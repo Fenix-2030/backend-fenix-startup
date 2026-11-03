@@ -1,3 +1,4 @@
+import { rejectUnknownQuery } from '../../utils/queryParams';
 import type { FieldError } from '../../utils/httpError';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
@@ -333,12 +334,33 @@ function parseInteger(raw: unknown): number | null {
   return parsed;
 }
 
+/** SCRUM-92: params aceptados por GET /venues; cualquier otro → 400. */
+export const LIST_VENUES_QUERY_PARAMS = [
+  'city',
+  'sport',
+  'comunaId',
+  'forTeamId',
+  'includeArchived',
+  'limit',
+  'offset',
+] as const;
+
 export function validateListVenuesQuery(query: Record<string, unknown>): ValidationResult<ListVenuesQuery> {
+  // SCRUM-92: primero la forma (params desconocidos, repetidos o anidados);
+  // si falla, se responde solo con esos errores, sin validar valores.
+  const shapeErrors = rejectUnknownQuery(query, LIST_VENUES_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
+
   const errors: FieldError[] = [];
 
   const cityRaw = query.city;
   let city: string | null = null;
   if (cityRaw !== undefined) {
+    // SCRUM-92: rejectUnknownQuery ya rechazó city no-texto (repetido/anidado);
+    // esta rama queda como defensa y para el narrowing de TS.
+    /* istanbul ignore if */
     if (typeof cityRaw !== 'string') {
       errors.push({ field: 'city', message: CITY_QUERY_ERROR });
     } else {
