@@ -52,7 +52,8 @@ export interface ListMatchesQuery {
 export const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /** ISO 8601 estricto con segundos obligatorios, Z o offset numérico. */
-const ISO_8601_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 /** Enteros decimales sin signo (sin espacios, sin exponentes, sin decimales). */
 const UNSIGNED_INT_PATTERN = /^\d{1,10}$/;
@@ -94,13 +95,37 @@ function validateId(raw: unknown, field: string, message: string): { errors: Fie
   return { errors: [], value: raw };
 }
 
-/** ISO 8601 válido → Date; `null` = inválido (con error propio del caller). */
+/**
+ * ISO 8601 válido → Date; `null` = inválido (con error propio del caller).
+ * Rechaza fechas inexistentes que `Date` acepta por rollover (30-feb → 2-mar,
+ * 24:00 → día siguiente; SCRUM-90): los componentes escritos en el string deben
+ * coincidir con los de la `Date` resultante, leídos en UTC tras deshacer el offset.
+ */
 function validateIsoDate(raw: unknown): Date | null {
-  if (typeof raw !== 'string' || !ISO_8601_PATTERN.test(raw)) {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const match = ISO_8601_PATTERN.exec(raw);
+  if (match === null) {
     return null;
   }
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const [, year, month, day, hour, minute, second, , zone, sign, offsetHours, offsetMinutes] = match;
+  const offsetMs =
+    zone === 'Z' ? 0 : (sign === '-' ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes)) * 60_000;
+  // Hora local del string = instante UTC + offset.
+  const local = new Date(date.getTime() + offsetMs);
+  if (
+    local.getUTCFullYear() !== Number(year) ||
+    local.getUTCMonth() + 1 !== Number(month) ||
+    local.getUTCDate() !== Number(day) ||
+    local.getUTCHours() !== Number(hour) ||
+    local.getUTCMinutes() !== Number(minute) ||
+    local.getUTCSeconds() !== Number(second)
+  ) {
     return null;
   }
   return date;
