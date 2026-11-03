@@ -66,8 +66,9 @@ async function assertComunaExists(comunaId: string, invalidMessage: string): Pro
 /**
  * SCRUM-33 (6): del dueño solo se leen los campos que se serializan; nunca se
  * carga `passwordHash` ni otros datos de la cuenta en memoria.
+ * SCRUM-94: tampoco el `email` (no se serializa a terceros).
  */
-const OWNER_SELECT = { id: true, email: true, nombre: true } as const;
+const OWNER_SELECT = { id: true, nombre: true } as const;
 
 export class VenuesService {
   /** Crea la cancha con ownerId = usuario autenticado y devuelve el detalle. */
