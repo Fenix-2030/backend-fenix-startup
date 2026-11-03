@@ -49,13 +49,22 @@ describe('CSRF: validación de Origin/Referer en /api/auth/*', () => {
     expect(refreshSpy).not.toHaveBeenCalled();
   }
 
-  /** Registra un usuario (sin Origin) y devuelve app + refresh token válido. */
-  async function setup(): Promise<{ app: ReturnType<typeof createTestApp>; refreshToken: string }> {
+  /**
+   * Registra un usuario (sin Origin) y devuelve app + refresh token válido + su email.
+   * SCRUM-91: email único por llamada. Si un caso excede su timeout, su registro puede terminar
+   * después del `__resetMockPrisma()` del caso siguiente; con el mismo email eso daba 409 en cascada.
+   */
+  let seq = 0;
+  async function setup(): Promise<{ app: ReturnType<typeof createTestApp>; refreshToken: string; email: string }> {
+    seq += 1;
+    const email = `csrf-${seq}@fenix.app`;
     const app = createTestApp();
-    const res = await request(app).post('/api/auth/register').send(BODIES.register);
+    const res = await request(app)
+      .post('/api/auth/register')
+      .send({ ...BODIES.register, email });
     expect(res.status).toBe(201);
     registerSpy.mockClear();
-    return { app, refreshToken: getRefreshTokenFromCookie(res) };
+    return { app, refreshToken: getRefreshTokenFromCookie(res), email };
   }
 
   function post(app: ReturnType<typeof createTestApp>, endpoint: Endpoint, refreshToken: string) {
@@ -71,8 +80,13 @@ describe('CSRF: validación de Origin/Referer en /api/auth/*', () => {
       ['refresh', 200],
       ['logout', 204],
     ] as const)('POST /%s con Origin permitido → %i', async (endpoint, status) => {
-      const { app, refreshToken } = await setup();
-      const body = endpoint === 'register' ? { ...BODIES.register, email: 'otro@fenix.app' } : BODIES[endpoint];
+      const { app, refreshToken, email } = await setup();
+      const body =
+        endpoint === 'register'
+          ? { ...BODIES.register, email: `otro-${email}` }
+          : endpoint === 'login'
+            ? { ...BODIES.login, email }
+            : BODIES[endpoint];
 
       const res = await post(app, endpoint, refreshToken).set('Origin', ALLOWED).send(body);
 
@@ -196,8 +210,9 @@ describe('CSRF: validación de Origin/Referer en /api/auth/*', () => {
       ['register', 201],
       ['login', 200],
     ] as const)('POST /%s sin cabeceras (cliente no-browser) → %i', async (endpoint, status) => {
-      const { app, refreshToken } = await setup();
-      const body = endpoint === 'register' ? { ...BODIES.register, email: 'otro@fenix.app' } : BODIES[endpoint];
+      const { app, refreshToken, email } = await setup();
+      const body =
+        endpoint === 'register' ? { ...BODIES.register, email: `otro-${email}` } : { ...BODIES.login, email };
 
       const res = await post(app, endpoint, refreshToken).send(body);
 
