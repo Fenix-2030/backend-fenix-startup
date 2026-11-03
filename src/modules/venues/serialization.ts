@@ -6,12 +6,14 @@ import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serial
  * en SCRUM-16:
  *   VenueSummary: { id, name, sports: SportToken[], city, address, photos: string[], lat, lng, createdAt }
  *   VenueDetail:  { id, name, sports, city, address, photos, lat, lng, archived, createdAt, updatedAt,
- *                   owner: { id, email, nombre } }
+ *                   owner: { id, nombre } }
  * SCRUM-47: ambos suman `comuna: ComunaView | null` (null = cancha previa a
  * la migración, sin comuna asignada) y, SOLO en el listado con `forTeamId`,
  * VenueSummary suma `inTeamComunas: boolean` (sin forTeamId la clave se omite).
  * lat/lng se serializan como number|null. El campo de BD `User.nombre` se
  * serializa como `nombre` (a diferencia de teams, que lo mapea a `name`).
+ * SCRUM-94: el owner NO expone `email` (PII de un tercero, §4.2.4); la
+ * autorización de edición se resuelve en el servidor por `ownerId`.
  */
 export interface VenueSummaryView {
   id: string;
@@ -33,7 +35,6 @@ export interface VenueForTeamSummaryView extends VenueSummaryView {
 
 export interface VenueOwnerView {
   id: string;
-  email: string;
   nombre: string;
 }
 
@@ -66,7 +67,6 @@ export interface VenueWithComunaRow extends VenueRow {
 
 export interface VenueOwnerRow {
   id: string;
-  email: string;
   nombre: string;
 }
 
@@ -122,6 +122,6 @@ export function toVenueDetail(venue: VenueWithComunaRow, owner: VenueOwnerRow | 
     archived: venue.archived,
     createdAt: venue.createdAt.toISOString(),
     updatedAt: venue.updatedAt.toISOString(),
-    owner: { id: owner.id, email: owner.email, nombre: owner.nombre },
+    owner: { id: owner.id, nombre: owner.nombre },
   };
 }
