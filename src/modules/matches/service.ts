@@ -27,6 +27,7 @@ export const LEGACY_MATCH_MESSAGE = 'El partido no tiene un equipo rival asignad
 export const ARCHIVED_TEAM_MESSAGE = 'Uno de los equipos está archivado';
 export const NOT_CANCELLABLE_MESSAGE = 'El partido no se puede cancelar en este estado';
 export const SELF_PROPOSAL_MESSAGE = 'No puedes proponer un partido a un equipo que capitaneas';
+export const SLOT_TAKEN_MESSAGE = 'La cancha ya tiene un partido confirmado en ese horario';
 export const SPORT_MISMATCH_MESSAGE =
   'El deporte debe coincidir con el de ambos equipos y estar admitido por la cancha';
 const MATCH_INVALID_MESSAGE = 'Datos de partido inválidos';
@@ -71,7 +72,11 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
  *   AMBOS equipos al abrir la transacción (archivar toma `FOR UPDATE`), y
  *   re-chequean `archived` bajo ese lock: un archivado concurrente queda
  *   serializado antes o después, nunca en el medio (ver src/utils/dbLocks.ts).
- * - MVP SIN validación de solapamiento de horarios (SCRUM-24).
+ * - SCRUM-24 (R2, aviso temprano): proponer en un horario que se cruza con un
+ *   partido CONFIRMADO de la misma cancha → 409 sin crear nada. Cruce =
+ *   existente.startAt < nuevo.endAt AND existente.endAt > nuevo.startAt
+ *   (bloques contiguos no se cruzan). Es aviso, no garantía: la exclusión
+ *   real al aceptar va en SCRUM-18.
  */
 export class MatchesService {
   /** Crea el partido y los 2 enlaces match_teams (con side) en UNA transacción. */
@@ -107,6 +112,21 @@ export class MatchesService {
     // 5. Deporte coherente con ambos equipos y admitido por la cancha
     if (input.sport !== proposer.sport || input.sport !== rival.sport || !venue.sports.includes(input.sport)) {
       throw new ApiError(400, MATCH_INVALID_MESSAGE, [{ field: 'sport', message: SPORT_MISMATCH_MESSAGE }]);
+    }
+    // 6. SCRUM-24: horario ocupado por un confirmado en esta cancha → 409.
+    //    Consulta indexada (matches_venueId_startAt_idx); fuera de la
+    //    transacción a propósito: es aviso, la garantía es SCRUM-18.
+    const clash = await prisma.match.findFirst({
+      where: {
+        venueId: input.venueId,
+        status: 'confirmado',
+        startAt: { lt: input.endAt },
+        endAt: { gt: input.startAt },
+      },
+      select: { id: true },
+    });
+    if (clash) {
+      throw new ApiError(409, SLOT_TAKEN_MESSAGE);
     }
 
     const match = await prisma.$transaction(async (tx) => {

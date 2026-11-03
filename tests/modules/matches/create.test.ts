@@ -294,7 +294,7 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     expectNoRows();
   });
 
-  it('MVP documentado (SCRUM-24): dos propuestas superpuestas en la misma cancha → 201 ambas', async () => {
+  it('SCRUM-24 (R2): dos PROPUESTAS superpuestas en la misma cancha → 201 ambas (solo un confirmado ocupa)', async () => {
     await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
     await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
     expect(__storedMatches()).toHaveLength(2);

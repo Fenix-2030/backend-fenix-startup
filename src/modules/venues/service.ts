@@ -1,11 +1,14 @@
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/httpError';
+import { addCalendarDays, formatCalendarDate, startOfSantiagoDay } from '../../utils/santiagoDate';
 import { resolveComunas } from '../comunas/service';
 import {
   toVenueDetail,
   toVenueForTeamSummary,
+  toVenueOccupancy,
   toVenueSummary,
   type VenueDetailView,
+  type VenueOccupancyView,
   type VenueForTeamSummaryView,
   type VenueRow,
   type VenueSummaryView,
@@ -17,6 +20,7 @@ import {
   VENUE_INVALID_MESSAGE,
   type CreateVenueInput,
   type ListVenuesQuery,
+  type OccupancyQuery,
   type UpdateVenueInput,
 } from './validation';
 
@@ -24,6 +28,9 @@ const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
 const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acción';
 const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+
+/** SCRUM-24: tope defensivo de bloques (la ventana de ≤ 14 días acota el volumen). */
+export const OCCUPANCY_MAX_BLOCKS = 500;
 
 /** Toda lectura que se serializa trae la comuna (SCRUM-47). */
 const WITH_COMUNA = { comuna: true } as const;
@@ -190,6 +197,38 @@ export class VenuesService {
     }
     const owner = await prisma.user.findUnique({ where: { id: venue.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(venue, owner);
+  }
+
+  /**
+   * SCRUM-24: ocupación de una cancha visible (mismo criterio que el detalle:
+   * archivada solo para su dueño, si no 404 plano). Ventana
+   * [inicio del día local `from`, inicio del día local `from + days`) en
+   * America/Santiago, DST-safe. Solo partidos `confirmado` que se cruzan con
+   * la ventana (sin recortarlos), filtrados y ordenados en SQL con el índice
+   * (venueId, startAt). Dos consultas: cancha y bloques.
+   */
+  async getOccupancy(userId: string, venueId: string, query: OccupancyQuery): Promise<VenueOccupancyView> {
+    const venue = await prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { id: true, ownerId: true, archived: true },
+    });
+    if (!venue || (venue.archived && venue.ownerId !== userId)) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    const windowStart = startOfSantiagoDay(query.from);
+    const windowEnd = startOfSantiagoDay(addCalendarDays(query.from, query.days));
+    const rows = await prisma.match.findMany({
+      where: {
+        venueId,
+        status: 'confirmado',
+        startAt: { lt: windowEnd },
+        endAt: { gt: windowStart },
+      },
+      orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+      select: { startAt: true, endAt: true },
+      take: OCCUPANCY_MAX_BLOCKS,
+    });
+    return toVenueOccupancy(venueId, formatCalendarDate(query.from), query.days, rows);
   }
 
   /** Edición parcial (solo owner). Cancha archivada → 409. */
