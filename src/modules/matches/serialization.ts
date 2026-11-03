@@ -1,3 +1,4 @@
+import { clock } from '../../utils/clock';
 import { ApiError } from '../../utils/httpError';
 import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide, type MatchStatus } from './validation';
 
@@ -16,6 +17,7 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide, type MatchStatus } f
  * Fechas en ISO 8601 UTC. `User.nombre` se serializa como `name`. NUNCA se
  * expone `passwordHash` ni datos de usuarios ajenos.
  * `viewer` es una PISTA para la UI: el servidor sigue siendo la autoridad.
+ * SCRUM-95: `canAccept/canReject` son false cuando `startAt <= now`.
  */
 export interface MatchTeamView {
   id: string;
@@ -148,13 +150,25 @@ export function isRivalCaptain(match: MatchRow, memberships: ViewerMembershipRow
 }
 
 /**
+ * SCRUM-95: un desafío ya no se puede responder desde su hora de inicio
+ * (inclusive: `startAt == now` cuenta como vencido). Es la misma regla que
+ * aplica el `where` de la escritura (`startAt > now`); SCRUM-19 la reutiliza
+ * al cancelar.
+ */
+export function isMatchResponseExpired(startAt: Date, now: Date): boolean {
+  return startAt.getTime() <= now.getTime();
+}
+
+/**
  * Bloque `viewer` (SCRUM-39 §8). `memberships` = membresías del usuario actual
- * (cualquier equipo; solo cuentan las de equipos del partido).
+ * (cualquier equipo; solo cuentan las de equipos del partido). `now` es
+ * inyectable (por defecto `clock.now()`) para tests deterministas.
  */
 export function toMatchViewer(
   match: MatchRow,
   userId: string,
   memberships: ViewerMembershipRow[],
+  now: Date = clock.now(),
 ): MatchViewerView {
   const isOwner = match.ownerId === userId;
   const rivalCaptain = isRivalCaptain(match, memberships);
@@ -174,7 +188,9 @@ export function toMatchViewer(
   }
 
   // SCRUM-42: sin autoaceptación — el owner nunca responde su propia propuesta.
-  const canRespond = match.status === 'propuesto' && rivalCaptain && !isOwner;
+  // SCRUM-95: tampoco se responde un desafío cuya fecha ya llegó.
+  const canRespond =
+    match.status === 'propuesto' && rivalCaptain && !isOwner && !isMatchResponseExpired(match.startAt, now);
   return {
     isOwner,
     myTeamSide,

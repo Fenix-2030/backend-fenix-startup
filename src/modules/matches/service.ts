@@ -1,10 +1,12 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
+import { clock } from '../../utils/clock';
 import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
   findTeamBySide,
+  isMatchResponseExpired,
   isRivalCaptain,
   toMatchDetail,
   toMatchSummary,
@@ -23,6 +25,7 @@ export const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
 export const NOT_PROPOSER_CAPTAIN_MESSAGE = 'Solo el capitán puede proponer partidos';
 export const NOT_RIVAL_CAPTAIN_MESSAGE = 'Solo el capitán del equipo rival puede aceptar o rechazar';
 export const NOT_PENDING_MESSAGE = 'El partido ya no está pendiente de respuesta';
+export const MATCH_DATE_PASSED_MESSAGE = 'El partido ya no se puede responder porque su fecha pasó';
 export const LEGACY_MATCH_MESSAGE = 'El partido no tiene un equipo rival asignado';
 export const ARCHIVED_TEAM_MESSAGE = 'Uno de los equipos está archivado';
 export const NOT_CANCELLABLE_MESSAGE = 'El partido no se puede cancelar en este estado';
@@ -201,14 +204,15 @@ export class MatchesService {
    *   1. UPDATE no-op de mi membresía de capitán del rival (lock de fila): si
    *      ya no soy capitán → count 0; si lo soy, una degradación concurrente
    *      queda bloqueada hasta el COMMIT.
-   *   2. `updateMany` condicionado a: status='propuesto', ownerId ≠ yo, soy
-   *      capitán del equipo side='rival' y NINGÚN equipo archivado (un solo
+   *   2. `updateMany` condicionado a: status='propuesto', startAt > now
+   *      (SCRUM-95, `now` leído tras los locks), ownerId ≠ yo, soy capitán del
+   *      equipo side='rival' y NINGÚN equipo archivado (un solo
    *      UPDATE … WHERE EXISTS/NOT EXISTS en Postgres).
    *   3. Relectura DENTRO de la transacción: la fila del partido sigue
    *      bloqueada por mi UPDATE, así que el 200 refleja el estado que escribió
    *      ESTA transición (un cancel concurrente espera y se aplica después).
    * Si no se escribió nada se relee para decidir: estado ≠ propuesto → 409 ·
-   * equipo archivado → 409 · dejé de ser capitán → 403.
+   * equipo archivado → 409 · dejé de ser capitán → 403 · fecha pasada → 409.
    */
   async respond(userId: string, matchId: string, decision: MatchDecision): Promise<MatchDetailView> {
     const { match, memberships } = await this.findParticipantMatch(userId, matchId);
@@ -219,6 +223,8 @@ export class MatchesService {
     if (match.ownerId === userId || !isRivalCaptain(match, memberships)) {
       throw new ApiError(403, NOT_RIVAL_CAPTAIN_MESSAGE);
     }
+    // Instante con el que se juzga la fecha; se renueva tras tomar los locks.
+    let writeNow = clock.now();
     const detail = await prisma.$transaction(async (tx) => {
       await setLockTimeout(tx);
       // SCRUM-43: FOR SHARE sobre ambos equipos ANTES de escribir. Un archivado
@@ -231,10 +237,14 @@ export class MatchesService {
       if (!(await lockCaptainMembership(tx, rival.teamId, userId))) {
         return null;
       }
+      // SCRUM-95: el instante se toma DESPUÉS de los locks (una espera no
+      // cuela una respuesta vencida) y va en el MISMO UPDATE condicional.
+      writeNow = clock.now();
       const { count } = await tx.match.updateMany({
         where: {
           id: matchId,
           status: 'propuesto',
+          ...notStartedWhere(writeNow),
           ownerId: { not: userId },
           teams: {
             some: { side: 'rival', team: { members: { some: { userId, role: 'capitan' } } } },
@@ -251,11 +261,16 @@ export class MatchesService {
     if (detail) {
       return detail;
     }
-    throw await this.explainRespondFailure(userId, matchId);
+    throw await this.explainRespondFailure(userId, matchId, writeNow);
   }
 
-  /** Relee el partido tras un accept/reject que no escribió y elige el error. */
-  private async explainRespondFailure(userId: string, matchId: string): Promise<ApiError> {
+  /**
+   * Relee el partido tras un accept/reject que no escribió y elige el error.
+   * `writeNow` es el instante que usó la escritura condicional (o el de
+   * entrada si no se llegó a escribir): la fecha vencida se juzga contra ESE
+   * instante, no contra uno posterior.
+   */
+  private async explainRespondFailure(userId: string, matchId: string, writeNow: Date): Promise<ApiError> {
     const current = await prisma.match.findUnique({ where: { id: matchId }, include: MATCH_INCLUDE });
     if (!current) {
       return new ApiError(404, MATCH_NOT_FOUND_MESSAGE);
@@ -269,6 +284,10 @@ export class MatchesService {
     const memberships = await this.membershipsIn(userId, current.teams.map((t) => t.teamId));
     if (current.ownerId === userId || !isRivalCaptain(current, memberships)) {
       return new ApiError(403, NOT_RIVAL_CAPTAIN_MESSAGE);
+    }
+    // SCRUM-95: después del 403 (autorización primero) y del "no pendiente".
+    if (isMatchResponseExpired(current.startAt, writeNow)) {
+      return new ApiError(409, MATCH_DATE_PASSED_MESSAGE);
     }
     // Ninguna condición explica el count=0 al releer (cambió y volvió): fail-closed.
     return new ApiError(409, NOT_PENDING_MESSAGE);
@@ -346,6 +365,16 @@ async function lockCaptainMembership(tx: Db, teamId: string, userId: string): Pr
     data: { role: 'capitan' },
   });
   return count === 1;
+}
+
+/**
+ * SCRUM-95: condición "el partido aún no empieza" para escrituras
+ * condicionales (`startAt > now`, estricto: `startAt == now` ya no se
+ * responde). Contraparte SQL de `isMatchResponseExpired`; reutilizable por
+ * SCRUM-19 en el cancel.
+ */
+export function notStartedWhere(now: Date): Pick<Prisma.MatchWhereInput, 'startAt'> {
+  return { startAt: { gt: now } };
 }
 
 /** `where` SQL del listado según scope + status (SCRUM-39 §7). */

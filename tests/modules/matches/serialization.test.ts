@@ -7,6 +7,7 @@ import {
   seedProposalWorld,
 } from '../../helpers/matchesTestUtils';
 import {
+  isMatchResponseExpired,
   toMatchDetail,
   toMatchSide,
   toMatchSummary,
@@ -149,6 +150,29 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
       { status: 'cancelado', canCancel: false },
     ])('owner en $status → canCancel=$canCancel', ({ status, canCancel }) => {
       expect(toMatchViewer({ ...BASE_ROW, status }, 'user-owner', []).canCancel).toBe(canCancel);
+    });
+
+    // SCRUM-95 AC-3/AC-4: el desafío vencido no se puede responder (límite exacto incluido).
+    it.each([
+      { label: '1 ms antes de startAt', offset: -1, expected: true },
+      { label: 'startAt == now (límite exacto)', offset: 0, expected: false },
+      { label: 'fecha pasada', offset: 1, expected: false },
+    ])('capitán del rival, $label → canAccept/canReject = $expected', ({ offset, expected }) => {
+      const now = new Date(BASE_ROW.startAt.getTime() + offset);
+      const viewer = toMatchViewer(BASE_ROW, 'user-r', [{ teamId: 'team-b', role: 'capitan' }], now);
+      expect(viewer).toMatchObject({ canAccept: expected, canReject: expected });
+    });
+
+    it('fecha pasada no altera canCancel (la regla del cancel es de SCRUM-19)', () => {
+      const now = new Date(BASE_ROW.startAt.getTime() + 1);
+      expect(toMatchViewer(BASE_ROW, 'user-owner', [], now).canCancel).toBe(true);
+    });
+
+    it('isMatchResponseExpired: true desde startAt inclusive', () => {
+      const start = BASE_ROW.startAt;
+      expect(isMatchResponseExpired(start, new Date(start.getTime() - 1))).toBe(false);
+      expect(isMatchResponseExpired(start, start)).toBe(true);
+      expect(isMatchResponseExpired(start, new Date(start.getTime() + 1))).toBe(true);
     });
 
     it('sin teams cargados → todo en false salvo isOwner', () => {
