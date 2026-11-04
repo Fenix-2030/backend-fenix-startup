@@ -137,3 +137,64 @@ describe('errorHandler + 23P01 (SCRUM-18)', () => {
     expect(res.body).toEqual({ status: 'error', message: 'Ese horario ya lo tomó otro partido en esta cancha' });
   });
 });
+
+/**
+ * SCRUM-99: lock timeout con Prisma 7 + adapter-pg (`P2039` +
+ * `meta.driverAdapterError.cause.originalCode`). La forma real la fija el test
+ * de integración tests/integration/lockTimeout.int.test.ts.
+ */
+describe('mapPrismaError: lock timeout de Prisma 7 (SCRUM-99)', () => {
+  function prisma7Error(originalCode: unknown): Error {
+    return Object.assign(new Error('Invalid `tx.match.updateMany()` invocation: Database error.'), {
+      name: 'PrismaClientKnownRequestError',
+      code: 'P2039',
+      meta: {
+        modelName: 'Match',
+        driverAdapterError: {
+          cause: { originalCode, kind: 'postgres', message: 'canceling statement due to lock timeout' },
+        },
+      },
+    });
+  }
+
+  it('P2039 + originalCode 55P03 → ApiError 503 con SERVICE_BUSY_MESSAGE', () => {
+    const mapped = mapPrismaError(prisma7Error('55P03'));
+    expect(mapped).toBeInstanceOf(ApiError);
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.message).toBe(SERVICE_BUSY_MESSAGE);
+    expect(mapped?.errors).toBeUndefined();
+  });
+
+  it('P2039 + 23P01 conserva su mapeo de SCRUM-18 (409), no 503', () => {
+    const mapped = mapPrismaError(prisma7Error('23P01'));
+    expect(mapped?.status).toBe(409);
+    expect(mapped?.message).toBe(VENUE_SLOT_TAKEN_MESSAGE);
+  });
+
+  it.each([
+    ['P2039 + 23505', prisma7Error('23505')],
+    ['P2039 + 40P01 (deadlock)', prisma7Error('40P01')],
+    ['P2039 + originalCode no string', prisma7Error(55)],
+    ['P2039 sin meta', Object.assign(new Error('x'), { code: 'P2039' })],
+    ['P2039 con driverAdapterError sin cause', Object.assign(new Error('x'), { code: 'P2039', meta: { driverAdapterError: {} } })],
+    [
+      'otro código de Prisma con originalCode 55P03',
+      Object.assign(new Error('x'), { code: 'P2002', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } }),
+    ],
+    ['P2039 con el texto del lock timeout pero otro SQLSTATE', Object.assign(prisma7Error('XX000'), { message: 'canceling statement due to lock timeout 55P03' })],
+    ['Error genérico', new Error('canceling statement due to lock timeout')],
+    ['undefined', undefined],
+    ['string', 'P2039'],
+  ])('%s → sin mapeo a 503', (_label, err) => {
+    expect(mapPrismaError(err)?.status).not.toBe(503);
+  });
+
+  it('el errorHandler responde 503 con el envelope estándar, sin detalles del driver', async () => {
+    const app = express();
+    app.get('/busy7', (_req, _res, next) => next(prisma7Error('55P03')));
+    app.use(errorHandler);
+    const res = await request(app).get('/busy7');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+  });
+});

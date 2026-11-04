@@ -12,7 +12,10 @@ import { ApiError } from './httpError';
  *   mismo motivo. Llega en dos formas (verificado contra PG17):
  *   `$queryRaw` → KnownRequestError `P2010` con `meta.code === '55P03'`;
  *   consultas del ORM → UnknownRequestError cuyo message incluye
- *   `code: "55P03"`.
+ *   `code: "55P03"`. SCRUM-99: con Prisma 7 + adapter-pg llega como
+ *   KnownRequestError `P2039` con
+ *   `meta.driverAdapterError.cause.originalCode === '55P03'` (forma fijada
+ *   contra Postgres real en tests/integration/lockTimeout.int.test.ts).
  * - SCRUM-18: violación de la exclusion constraint `matches_venue_no_overlap`
  *   (`23P01`, dos partidos confirmados solapados en la misma cancha) → 409
  *   con `VENUE_SLOT_TAKEN_MESSAGE`. Hoy solo `accept` puede provocarla; se
@@ -26,12 +29,25 @@ export const PRISMA_TRANSACTION_ERROR_CODE = 'P2028';
 /** SQLSTATE de Postgres "lock_not_available" (lock_timeout excedido). */
 export const PG_LOCK_NOT_AVAILABLE = '55P03';
 
+/** Código de Prisma 7 para un error del driver adapter (el SQLSTATE viaja en `meta`). */
+export const PRISMA_DRIVER_ADAPTER_ERROR_CODE = 'P2039';
+
+/** SQLSTATE original de un error de Prisma 7 + adapter-pg, o `undefined`. */
+function driverAdapterSqlState(err: object): unknown {
+  const meta = (err as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  return meta?.driverAdapterError?.cause?.originalCode;
+}
+
 function isLockTimeout(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) {
     return false;
   }
   const { code, meta, message } = err as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
   if (code === 'P2010' && meta?.code === PG_LOCK_NOT_AVAILABLE) {
+    return true;
+  }
+  // SCRUM-99: forma Prisma 7 (adapter-pg). Match por SQLSTATE, nunca por texto.
+  if (code === PRISMA_DRIVER_ADAPTER_ERROR_CODE && driverAdapterSqlState(err) === PG_LOCK_NOT_AVAILABLE) {
     return true;
   }
   return (
