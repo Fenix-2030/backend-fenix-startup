@@ -7,6 +7,7 @@ import {
   validateAddMember,
   validateChangeRole,
   validateCreateTeam,
+  validateListTeamsQuery,
   validateRivalsQuery,
   validateUpdateTeam,
 } from './validation';
@@ -63,8 +64,11 @@ export function teamsRouter(options: TeamsRouterOptions): Router {
 
   // 2. GET /teams?includeArchived=true|false — mis equipos → 200 { teams }
   router.get('/', asyncHandler(async (req: Request, res: Response) => {
-    const includeArchived = req.query.includeArchived === 'true';
-    const result = await service.listMine(authenticatedUserId(req), includeArchived);
+    const { errors, value } = validateListTeamsQuery(req.query);
+    if (value === null) {
+      throw new ApiError(400, RIVALS_QUERY_INVALID_MESSAGE, errors);
+    }
+    const result = await service.listMine(authenticatedUserId(req), value.includeArchived);
     res.status(200).json({ status: 'success', data: result });
   }));
 

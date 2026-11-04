@@ -1,4 +1,5 @@
 import type { FieldError } from '../../utils/httpError';
+import { rejectUnknownQuery } from '../../utils/queryParams';
 import { SPORTS, type Sport } from '../teams/validation';
 
 /**
@@ -233,6 +234,9 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
   return value;
 }
 
+/** SCRUM-97: únicos params aceptados por GET /matches. */
+export const LIST_MATCHES_QUERY_PARAMS = ['scope', 'status', 'limit', 'offset'] as const;
+
 /**
  * Query de GET /matches (SCRUM-39 §7): `scope` (all|received|sent, default
  * all), `status` (enum completo, opcional), `limit` (1..50, default 20) y
@@ -240,6 +244,11 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
  * repetido, que Express entrega como array) → 400 con errors[] por campo.
  */
 export function validateListMatchesQuery(query: unknown): ValidationResult<ListMatchesQuery> {
+  // SCRUM-97: primero la forma (params desconocidos, repetidos o anidados).
+  const shapeErrors = rejectUnknownQuery(query, LIST_MATCHES_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
   const record = asRecord(query);
   const errors: FieldError[] = [];
 

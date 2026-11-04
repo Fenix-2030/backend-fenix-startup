@@ -1,4 +1,5 @@
 import type { FieldError } from '../../utils/httpError';
+import { rejectUnknownQuery } from '../../utils/queryParams';
 import { validateComunaIds, validateOptionalComunaIds } from '../comunas/validation';
 
 /**
@@ -203,6 +204,9 @@ export interface RivalsQueryInput {
   offset: number;
 }
 
+/** SCRUM-97: únicos params aceptados por GET /teams/:teamId/rivals. */
+export const RIVALS_QUERY_PARAMS = ['q', 'limit', 'offset'] as const;
+
 export const RIVALS_Q_MIN_LENGTH = 2;
 export const RIVALS_Q_MAX_LENGTH = 60;
 export const RIVALS_LIMIT_DEFAULT = 20;
@@ -230,6 +234,11 @@ function parseNonNegativeInteger(raw: unknown): number | undefined {
  * (default 0). Se reportan TODOS los campos inválidos.
  */
 export function validateRivalsQuery(query: unknown): ValidationResult<RivalsQueryInput> {
+  // SCRUM-97: primero la forma (params desconocidos, repetidos o anidados).
+  const shapeErrors = rejectUnknownQuery(query, RIVALS_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
   const record = asRecord(query);
   const errors: FieldError[] = [];
 
@@ -267,4 +276,25 @@ export function validateRivalsQuery(query: unknown): ValidationResult<RivalsQuer
     return { errors, value: null };
   }
   return { errors: [], value: { search, limit, offset } };
+}
+
+/** SCRUM-97: query de GET /teams (`includeArchived`). */
+export interface ListTeamsQuery {
+  includeArchived: boolean;
+}
+
+/** SCRUM-97: únicos params aceptados por GET /teams. */
+export const LIST_TEAMS_QUERY_PARAMS = ['includeArchived'] as const;
+
+/**
+ * `includeArchived` es leniente con el valor (solo `true` lo activa; cualquier
+ * otro texto = false, como antes), pero un param desconocido o repetido → 400.
+ */
+export function validateListTeamsQuery(query: unknown): ValidationResult<ListTeamsQuery> {
+  const shapeErrors = rejectUnknownQuery(query, LIST_TEAMS_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
+  const record = asRecord(query);
+  return { errors: [], value: { includeArchived: record.includeArchived === 'true' } };
 }
