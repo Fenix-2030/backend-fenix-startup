@@ -8,6 +8,7 @@ import {
   seedSidedMatch,
   type ProposalActors,
   type ProposalScenario,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __rawLockLog,
@@ -33,6 +34,10 @@ const TX_OPTS = { maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS };
  * viven en tests/integration/teams.archive.int.test.ts.
  */
 describe('SCRUM-43: locks de equipos en partidos', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;

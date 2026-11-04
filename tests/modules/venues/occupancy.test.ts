@@ -9,6 +9,7 @@ import {
 } from '../../../src/modules/venues/validation';
 import { REPEATED_QUERY_PARAM_ERROR, UNKNOWN_QUERY_PARAM_ERROR } from '../../../src/utils/queryParams';
 import { toVenueOccupancy } from '../../../src/modules/venues/serialization';
+import { clock } from '../../../src/utils/clock';
 
 /**
  * SCRUM-24: GET /api/venues/:venueId/occupancy?from=YYYY-MM-DD&days=N.
@@ -54,9 +55,16 @@ describe('validateOccupancyQuery (SCRUM-24, AC-07)', () => {
     [{ from: '2026-12-05', days: '1' }, { from: D('2026-12-05'), days: 1 }],
     [{ from: '2026-12-05', days: '14' }, { from: D('2026-12-05'), days: 14 }],
     [{ days: '3' }, { from: D('2026-12-04'), days: 3 }],
-    [{ from: '2024-02-29' }, { from: D('2024-02-29'), days: 7 }],
   ])('acepta %j', (query, expected) => {
     expect(validateOccupancyQuery(query, NOW)).toEqual({ errors: [], value: expected });
+  });
+
+  it('acepta el 29-feb de un año bisiesto (dentro de la ventana de SCRUM-93)', () => {
+    const leapNow = new Date('2024-06-01T16:00:00.000Z');
+    expect(validateOccupancyQuery({ from: '2024-02-29' }, leapNow)).toEqual({
+      errors: [],
+      value: { from: D('2024-02-29'), days: 7 },
+    });
   });
 
   it.each([
@@ -125,14 +133,23 @@ describe('GET /api/venues/:venueId/occupancy (SCRUM-24, AC-06..AC-08)', () => {
   let owner: TestUser;
   let stranger: TestUser;
 
+  // SCRUM-93: `from` debe caer en [hoy − 365, hoy + 365]; las fechas fijas de
+  // esta suite (2026-12, 2027-09) requieren un reloj fijo (hoy = 2026-12-04 en Chile).
+  const HTTP_NOW = new Date('2026-12-05T02:30:00.000Z');
+
   beforeEach(async () => {
     __resetMockPrisma();
+    jest.spyOn(clock, 'now').mockReturnValue(HTTP_NOW);
     app = createTestApp();
     owner = await seedUser('owner@fenix.app', 'Dueño Cancha');
     stranger = await seedUser('otro@fenix.app', 'Otro Usuario');
     __seedVenue({ id: 'venue-v', name: 'Cancha V', ownerId: owner.id });
     __seedVenue({ id: 'venue-w', name: 'Cancha W', ownerId: owner.id });
     __seedVenue({ id: 'venue-arch', name: 'Archivada', ownerId: owner.id, archived: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   function seed(venueId: string, status: string, start: Date, end: Date): void {
@@ -214,12 +231,12 @@ describe('GET /api/venues/:venueId/occupancy (SCRUM-24, AC-06..AC-08)', () => {
   it('AC-07: sin params → 200 con from = hoy en Chile y days = 7 (número)', async () => {
     const res = await request(app).get('/api/venues/venue-v/occupancy').set('Authorization', bearer(stranger));
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ venueId: 'venue-v', from: todayInChile(), days: 7, blocks: [] });
+    expect(res.body.data).toEqual({ venueId: 'venue-v', from: '2026-12-04', days: 7, blocks: [] });
   });
 
   it('AC-07: from = hoy en Chile → 200', async () => {
     const res = await request(app)
-      .get(`/api/venues/venue-v/occupancy?from=${todayInChile()}`)
+      .get('/api/venues/venue-v/occupancy?from=2026-12-04')
       .set('Authorization', bearer(stranger));
     expect(res.status).toBe(200);
   });

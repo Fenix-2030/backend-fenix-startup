@@ -6,6 +6,15 @@ import type { FieldError } from './httpError';
  * en cada `validation.ts` / `routes.ts`). Refactor puro: mismo comportamiento.
  */
 
+/**
+ * SCRUM-93 (DECISIÓN del founder 2026-11-04): horizonte de fechas aceptadas
+ * en validación, 1 año. `startAt` de un partido nuevo ≤ now + N días;
+ * `from` de la ocupación de canchas en [hoy − N, hoy + N] (America/Santiago).
+ * No se aplica a partidos ya existentes ni a bloqueos de cancha.
+ */
+export const MAX_DATE_HORIZON_DAYS = 365;
+export const DAY_MS = 86_400_000;
+
 /** Resultado de validar un body/query: o `errors` o `value`. */
 export interface ValidationResult<T> {
   errors: FieldError[];

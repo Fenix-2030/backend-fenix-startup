@@ -6,6 +6,7 @@ import {
   seedProposalWorld,
   type ProposalActors,
   type ProposalScenario,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -25,6 +26,13 @@ import { SLOT_TAKEN_MESSAGE } from '../../../src/modules/matches/service';
 const AT = (hhmm: string): string => `2030-01-15T${hhmm}:00-03:00`;
 
 describe('POST /api/matches — horario ocupado (SCRUM-24, AC-04/AC-05)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;

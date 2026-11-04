@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { clock } from '../../src/utils/clock';
 import {
   bearerFor,
   createIntegrationApp,
@@ -18,29 +19,27 @@ import {
  */
 const CL = (local: string): Date => new Date(local);
 
-function todayInChile(): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Santiago',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const get = (type: string): string => parts.find((p) => p.type === type)!.value;
-  return `${get('year')}-${get('month')}-${get('day')}`;
-}
-
 describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24, Postgres real)', () => {
   const app = createIntegrationApp();
   let world: IntWorld;
   let otherVenueId: string;
 
+  // SCRUM-93: startAt ≤ now + 365 d y `from` en [hoy − 365, hoy + 365]. Reloj
+  // fijo para que las fechas de la suite no venzan: hoy = 2026-12-04 en Chile.
+  const NOW = new Date('2026-12-05T02:30:00.000Z');
+
   beforeEach(async () => {
+    jest.spyOn(clock, 'now').mockReturnValue(NOW);
     await resetDatabase();
     world = await seedWorld();
     const other = await prisma.venue.create({
       data: { name: 'Otra Int', sports: ['futbol'], address: 'Calle 2', city: 'Santiago', ownerId: world.outsider.id },
     });
     otherVenueId = other.id;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -76,15 +75,15 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
   });
 
   it('AC-01: 19:00–20:30 hora de Chile → 201 propuesto', async () => {
-    const res = await propose('2030-01-15T19:00:00-03:00', '2030-01-15T20:30:00-03:00');
+    const res = await propose('2027-01-15T19:00:00-03:00', '2027-01-15T20:30:00-03:00');
     expect(res.status).toBe(201);
     expect(res.body.data.status).toBe('propuesto');
   });
 
   it('AC-02/AC-03: fuera de bloque o duración inválida → 400 por campo y sin filas', async () => {
     const before = await counts();
-    const off = await propose('2030-01-15T19:15:00-03:00', '2030-01-15T20:15:00-03:00');
-    const long = await propose('2030-01-15T19:00:00-03:00', '2030-01-15T21:30:00-03:00');
+    const off = await propose('2027-01-15T19:15:00-03:00', '2027-01-15T20:15:00-03:00');
+    const long = await propose('2027-01-15T19:00:00-03:00', '2027-01-15T21:30:00-03:00');
     expect(off.status).toBe(400);
     expect(off.body.errors.map((e: { field: string }) => e.field)).toEqual(['startAt']);
     expect(long.status).toBe(400);
@@ -95,17 +94,17 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
   it('AC-04: confirmado 19:00–20:00 → 19:30–20:30 da 409 sin escribir; 20:00–21:00 y otra cancha dan 201', async () => {
     await insertMatch(world, {
       status: 'confirmado',
-      startAt: CL('2030-01-15T19:00:00-03:00'),
-      endAt: CL('2030-01-15T20:00:00-03:00'),
+      startAt: CL('2027-01-15T19:00:00-03:00'),
+      endAt: CL('2027-01-15T20:00:00-03:00'),
     });
     const before = await counts();
 
-    const clash = await propose('2030-01-15T19:30:00-03:00', '2030-01-15T20:30:00-03:00');
+    const clash = await propose('2027-01-15T19:30:00-03:00', '2027-01-15T20:30:00-03:00');
     expect(clash.status).toBe(409);
     expect(clash.body).toEqual({ status: 'error', message: 'La cancha ya tiene un partido confirmado en ese horario' });
     expect(await counts()).toEqual(before);
 
-    const contiguous = await propose('2030-01-15T20:00:00-03:00', '2030-01-15T21:00:00-03:00');
+    const contiguous = await propose('2027-01-15T20:00:00-03:00', '2027-01-15T21:00:00-03:00');
     expect(contiguous.status).toBe(201);
 
     const otherVenue = await request(app)
@@ -114,8 +113,8 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
       .send({
         sport: 'futbol',
         venueId: otherVenueId,
-        startAt: '2030-01-15T19:00:00-03:00',
-        endAt: '2030-01-15T20:00:00-03:00',
+        startAt: '2027-01-15T19:00:00-03:00',
+        endAt: '2027-01-15T20:00:00-03:00',
         proposerTeamId: world.proposerTeamId,
         rivalTeamId: world.rivalTeamId,
       });
@@ -126,11 +125,11 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
     for (const status of ['propuesto', 'rechazado', 'cancelado']) {
       await insertMatch(world, {
         status,
-        startAt: CL('2030-01-15T19:00:00-03:00'),
-        endAt: CL('2030-01-15T20:00:00-03:00'),
+        startAt: CL('2027-01-15T19:00:00-03:00'),
+        endAt: CL('2027-01-15T20:00:00-03:00'),
       });
     }
-    const res = await propose('2030-01-15T19:00:00-03:00', '2030-01-15T20:00:00-03:00');
+    const res = await propose('2027-01-15T19:00:00-03:00', '2027-01-15T20:00:00-03:00');
     expect(res.status).toBe(201);
   });
 
@@ -170,7 +169,7 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
       .get(`/api/venues/${world.venueId}/occupancy`)
       .set('Authorization', bearerFor(world.rivalPlayer));
     expect(ok.status).toBe(200);
-    expect(ok.body.data).toMatchObject({ from: todayInChile(), days: 7 });
+    expect(ok.body.data).toMatchObject({ from: '2026-12-04', days: 7 });
 
     const bad = await request(app)
       .get(`/api/venues/${world.venueId}/occupancy?days=15`)

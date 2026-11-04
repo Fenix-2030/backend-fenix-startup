@@ -10,6 +10,7 @@ import {
   type ProposalActors,
   type ProposalScenario,
   type TestUser,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -24,6 +25,13 @@ type Action = 'accept' | 'reject';
 const TARGET: Record<Action, string> = { accept: 'confirmado', reject: 'rechazado' };
 
 describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (SCRUM-39, AC-08..AC-11)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;

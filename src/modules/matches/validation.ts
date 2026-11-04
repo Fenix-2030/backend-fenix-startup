@@ -1,5 +1,7 @@
 import type { FieldError } from '../../utils/httpError';
 import { rejectUnknownQuery } from '../../utils/queryParams';
+import { clock } from '../../utils/clock';
+import { DAY_MS, MAX_DATE_HORIZON_DAYS } from '../../utils/validation';
 import { SPORTS, type Sport } from '../teams/validation';
 
 /**
@@ -73,6 +75,8 @@ export const RIVAL_TEAM_ID_ERROR = 'rivalTeamId debe ser un id de equipo válido
 export const SAME_TEAM_ERROR = 'El equipo rival debe ser distinto del equipo proponente';
 export const TEAM_IDS_REMOVED_ERROR = 'teamIds ya no se acepta: usa proposerTeamId y rivalTeamId';
 export const START_AT_ERROR = 'startAt debe ser una fecha ISO 8601 en el futuro';
+/** SCRUM-93: tope superior de startAt (now + MAX_DATE_HORIZON_DAYS, inclusivo). */
+export const START_AT_HORIZON_ERROR = 'startAt no puede superar 1 año desde hoy';
 export const END_AT_ERROR = 'endAt debe ser una fecha ISO 8601 posterior a startAt';
 /** SCRUM-24 (R3): bloques horarios. */
 export const BLOCK_START_ERROR = 'El partido debe empezar en punto o y media (por ejemplo 19:00 o 19:30)';
@@ -157,10 +161,11 @@ function isBlockDuration(startAt: Date, endAt: Date): boolean {
  * Valida el body de POST /matches (SCRUM-39). `teamIds` (contrato SCRUM-17)
  * fue reemplazado por `proposerTeamId` + `rivalTeamId`: si llega → 400.
  * `now` es inyectable para tests deterministas (regla dependiente del reloj).
+ * SCRUM-93: `startAt` ≤ now + MAX_DATE_HORIZON_DAYS (límite inclusivo).
  */
 export function validateCreateMatch(
   body: unknown,
-  now: Date = new Date(),
+  now: Date = clock.now(),
 ): ValidationResult<CreateMatchInput> {
   const record = asRecord(body);
   const errors: FieldError[] = [];
@@ -184,6 +189,9 @@ export function validateCreateMatch(
   const endAt = validateIsoDate(record.endAt);
   if (startAt === null || startAt.getTime() <= now.getTime()) {
     errors.push({ field: 'startAt', message: START_AT_ERROR });
+  } else if (startAt.getTime() > now.getTime() + MAX_DATE_HORIZON_DAYS * DAY_MS) {
+    // SCRUM-93: sin partidos en el año 9999; endAt queda acotado por la duración.
+    errors.push({ field: 'startAt', message: START_AT_HORIZON_ERROR });
   } else if (!isBlockStart(startAt)) {
     // SCRUM-24: el error de bloque solo si la fecha ya es válida y futura.
     errors.push({ field: 'startAt', message: BLOCK_START_ERROR });

@@ -5,6 +5,7 @@ import {
   createTestApp,
   proposalBody,
   seedProposalWorld,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   isMatchResponseExpired,
@@ -50,6 +51,13 @@ const VIEWER: MatchViewerView = {
 };
 
 describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   beforeEach(() => {
     __resetMockPrisma();
   });

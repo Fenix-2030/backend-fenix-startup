@@ -1,9 +1,16 @@
 import { rejectUnknownQuery } from '../../utils/queryParams';
 import type { FieldError } from '../../utils/httpError';
-import { asRecord, isHttpUrl, type ValidationResult } from '../../utils/validation';
+import { asRecord, isHttpUrl, MAX_DATE_HORIZON_DAYS, type ValidationResult } from '../../utils/validation';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
-import { parseCalendarDate, santiagoCalendarDateOf, type CalendarDate } from '../../utils/santiagoDate';
+import {
+  addCalendarDays,
+  compareDates,
+  parseCalendarDate,
+  santiagoCalendarDateOf,
+  type CalendarDate,
+} from '../../utils/santiagoDate';
+import { clock } from '../../utils/clock';
 
 /**
  * Validación de inputs del módulo de canchas (SCRUM-16). Los tokens de
@@ -86,6 +93,8 @@ export const COMUNA_ID_FIELD = 'comunaId';
 export const COMUNA_REQUIRED_ERROR = 'Elige la comuna de la cancha';
 export const FOR_TEAM_ID_QUERY_ERROR = 'forTeamId debe ser un id de equipo válido';
 export const OCCUPANCY_FROM_ERROR = 'from debe ser una fecha válida con formato AAAA-MM-DD';
+/** SCRUM-93: `from` fuera de [hoy − 365, hoy + 365] en America/Santiago. */
+export const OCCUPANCY_FROM_RANGE_ERROR = 'from debe estar dentro de 1 año desde hoy';
 export const OCCUPANCY_DAYS_ERROR = `days debe ser un entero entre 1 y ${OCCUPANCY_DAYS_MAX}`;
 
 /** Mensajes de envelope (los usan rutas y servicio). */
@@ -434,10 +443,12 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
  *         America/Santiago (no en UTC).
  *   days: entero decimal sin signo 1..14; por defecto 7.
  * Un param repetido llega como array → 400. `now` es inyectable para tests.
+ * SCRUM-93: `from` dentro de [hoy − 365, hoy + 365] (hoy en Chile, inclusivo);
+ * evita el 500 por años extremos (0001, 9999) al calcular la ventana.
  */
 export const OCCUPANCY_QUERY_PARAMS: readonly string[] = ['from', 'days'];
 
-export function validateOccupancyQuery(query: unknown, now: Date = new Date()): ValidationResult<OccupancyQuery> {
+export function validateOccupancyQuery(query: unknown, now: Date = clock.now()): ValidationResult<OccupancyQuery> {
   const record = asRecord(query);
   // SCRUM-92: primero la forma (params desconocidos, repetidos o anidados);
   // si falla, se responde solo con esos errores, sin validar valores.
@@ -447,7 +458,8 @@ export function validateOccupancyQuery(query: unknown, now: Date = new Date()): 
   }
   const errors: FieldError[] = [];
 
-  let from: CalendarDate | null = santiagoCalendarDateOf(now);
+  const today = santiagoCalendarDateOf(now);
+  let from: CalendarDate | null = today;
   if (record.from !== undefined) {
     // SCRUM-92: rejectUnknownQuery ya rechazó from no-texto (repetido/anidado);
     // el ternario queda como defensa y para el narrowing de TS.
@@ -455,6 +467,12 @@ export function validateOccupancyQuery(query: unknown, now: Date = new Date()): 
     from = typeof record.from === 'string' ? parseCalendarDate(record.from) : null;
     if (from === null) {
       errors.push({ field: 'from', message: OCCUPANCY_FROM_ERROR });
+    } else if (
+      compareDates(from, addCalendarDays(today, -MAX_DATE_HORIZON_DAYS)) < 0 ||
+      compareDates(from, addCalendarDays(today, MAX_DATE_HORIZON_DAYS)) > 0
+    ) {
+      errors.push({ field: 'from', message: OCCUPANCY_FROM_RANGE_ERROR });
+      from = null;
     }
   }
 
