@@ -94,7 +94,10 @@ describeIntegration('Desafío vencido: accept/reject (SCRUM-95, Postgres real)',
     it('orden de errores en fecha pasada: 404 ajeno · 403 jugador del rival · 409 "no pendiente"', async () => {
       const past = new Date(Date.now() - 3600_000);
       const pending = await insertMatch(world, { startAt: past });
-      const confirmed = await insertMatch(world, { startAt: past, status: 'confirmado' });
+      // SCRUM-18: cada acción usa su propio bloque pasado para que los dos
+      // confirmados sembrados (accept y reject) no choquen en la misma cancha.
+      const confirmedStart = new Date(past.getTime() - (action === 'accept' ? 4 : 8) * 3600_000);
+      const confirmed = await insertMatch(world, { startAt: confirmedStart, status: 'confirmado' });
 
       expect((await respond(pending, action, world.outsider)).status).toBe(404);
       expect((await respond(pending, action, world.rivalPlayer)).status).toBe(403);
