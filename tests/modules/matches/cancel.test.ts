@@ -9,6 +9,7 @@ import {
   seedSidedMatch,
   type ProposalActors,
   type ProposalScenario,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -18,6 +19,13 @@ import {
 } from '../../helpers/prismaMock';
 
 describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;

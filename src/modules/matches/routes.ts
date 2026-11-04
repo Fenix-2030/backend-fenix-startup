@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { clock } from '../../utils/clock';
 import { MatchesService } from './service';
 import { ID_PATTERN, validateCreateMatch, validateListMatchesQuery } from './validation';
 
@@ -44,7 +45,7 @@ export function matchesRouter(options: MatchesRouterOptions): Router {
 
   // 1. POST /matches — proponer partido (capitán del proponente → rival) → 201 MatchDetail
   router.post('/', asyncHandler(async (req: Request, res: Response) => {
-    const { errors, value } = validateCreateMatch(req.body);
+    const { errors, value } = validateCreateMatch(req.body, clock.now());
     if (value === null) {
       throw new ApiError(400, MATCH_INVALID_MESSAGE, errors);
     }

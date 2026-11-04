@@ -84,7 +84,8 @@ export function santiagoDateOf(instant: Date): string {
   return formatCalendarDate(santiagoCalendarDateOf(instant));
 }
 
-function compareDates(a: CalendarDate, b: CalendarDate): number {
+/** < 0 si `a` es anterior a `b`, 0 si es el mismo día, > 0 si es posterior. */
+export function compareDates(a: CalendarDate, b: CalendarDate): number {
   return a.year - b.year || a.month - b.month || a.day - b.day;
 }
 

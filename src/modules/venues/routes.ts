@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { clock } from '../../utils/clock';
 import { parseIdParam } from '../../utils/validation';
 import { VenuesService } from './service';
 import {
@@ -79,7 +80,7 @@ export function venuesRouter(options: VenuesRouterOptions): Router {
   //     confirmados de la cancha en la ventana, sin PII → 200 VenueOccupancy
   router.get('/:venueId/occupancy', asyncHandler(async (req: Request, res: Response) => {
     const venueId = parseVenueId(req.params.venueId);
-    const { errors, value } = validateOccupancyQuery(req.query);
+    const { errors, value } = validateOccupancyQuery(req.query, clock.now());
     if (value === null) {
       throw new ApiError(400, QUERY_INVALID_MESSAGE, errors);
     }

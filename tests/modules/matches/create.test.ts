@@ -9,6 +9,7 @@ import {
   seedProposalWorld,
   type ProposalActors,
   type ProposalScenario,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -21,6 +22,13 @@ import {
 import { SELF_PROPOSAL_MESSAGE } from '../../../src/modules/matches/service';
 
 describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;
@@ -86,6 +94,8 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     { desc: '29-feb de año bisiesto (2032)', startAt: '2032-02-29T19:00:00.000Z', endAt: '2032-02-29T20:30:00.000Z' },
     { desc: '31-dic 23:30', startAt: '2030-12-31T23:30:00.000Z', endAt: '2031-01-01T00:30:00.000Z' },
   ])('SCRUM-90 AC-2: fecha límite válida $desc → 201 con la misma fecha', async ({ startAt, endAt }) => {
+    // SCRUM-93: reloj a 30 días del partido, dentro del horizonte de 365 d.
+    freezeMatchesClock(new Date(Date.parse(startAt) - 30 * 86_400_000));
     const res = await request(app)
       .post('/api/matches')
       .set('Authorization', bearer(actors.proposer))

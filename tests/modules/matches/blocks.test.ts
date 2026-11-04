@@ -11,7 +11,8 @@ import {
  * Los minutos se evalúan sobre el instante UTC (America/Santiago usa offsets
  * de horas enteras, así que :00/:30 en UTC es :00/:30 en hora de Chile).
  */
-const NOW = new Date('2026-10-20T12:00:00.000Z');
+// SCRUM-93: < 365 d antes de las fechas de 2030 (horizonte de startAt al crear).
+const NOW = new Date('2029-10-20T12:00:00.000Z');
 
 const BASE = {
   sport: 'futbol',

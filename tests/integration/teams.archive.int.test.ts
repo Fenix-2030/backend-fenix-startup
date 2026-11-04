@@ -12,6 +12,7 @@ import {
   type IntWorld,
 } from './helpers/db';
 import { TEAM_HAS_UPCOMING_MATCHES_MESSAGE } from '../../src/modules/teams/service';
+import { clock } from '../../src/utils/clock';
 
 /**
  * SCRUM-43: archivar un equipo vs sus partidos, contra PostgreSQL REAL.
@@ -35,6 +36,10 @@ describeIntegration('Archivar equipo con partidos (SCRUM-43, Postgres real)', ()
   beforeEach(async () => {
     await resetDatabase();
     world = await seedWorld();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -210,6 +215,8 @@ describeIntegration('Archivar equipo con partidos (SCRUM-43, Postgres real)', ()
   });
 
   it(`archive (rival) vs propose (${ITERATIONS} iteraciones) → nunca queda un propuesto con equipo archivado`, async () => {
+    // SCRUM-93: startAt ≤ now + 365 d al proponer; FUTURE_START (2030) requiere un reloj fijo.
+    jest.spyOn(clock, 'now').mockReturnValue(new Date('2029-10-20T12:00:00.000Z'));
     const outcomes = { proposeFirst: 0, archiveFirst: 0 };
     for (let i = 0; i < ITERATIONS; i += 1) {
       const { teamA, teamB } = await freshPair(i);

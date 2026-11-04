@@ -6,8 +6,10 @@ import {
   validateListMatchesQuery,
 } from '../../../src/modules/matches/validation';
 import * as validationModule from '../../../src/modules/matches/validation';
+import { clock } from '../../../src/utils/clock';
 
-const NOW = new Date('2026-10-20T12:00:00.000Z');
+// SCRUM-93: < 365 d antes de VALID_START (horizonte de startAt al crear).
+const NOW = new Date('2029-10-20T12:00:00.000Z');
 const VALID_START = '2030-01-15T18:00:00.000Z';
 const VALID_END = '2030-01-15T19:00:00.000Z';
 
@@ -39,8 +41,16 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
     });
   });
 
-  it('usa el reloj real por default', () => {
-    expect(validateCreateMatch(VALID_BODY).value).not.toBeNull();
+  it('usa clock.now() por default (SCRUM-93: reloj inyectable)', () => {
+    const spy = jest.spyOn(clock, 'now').mockReturnValue(NOW);
+    try {
+      expect(validateCreateMatch(VALID_BODY).value).not.toBeNull();
+      // Un año y un día después del NOW, VALID_START ya quedó en el pasado.
+      spy.mockReturnValue(new Date('2030-10-21T12:00:00.000Z'));
+      expect(validateCreateMatch(VALID_BODY).errors).toEqual([{ field: 'startAt', message: START_AT_ERROR }]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('acepta offset numérico de ISO 8601 (no solo Z)', () => {
@@ -54,7 +64,7 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
 
   it('rechaza startAt exactamente en `now` (estrictamente futuro)', () => {
     const { errors, value } = validateCreateMatch(
-      { ...VALID_BODY, startAt: '2026-10-20T12:00:00.000Z', endAt: '2026-10-20T13:00:00.000Z' },
+      { ...VALID_BODY, startAt: '2029-10-20T12:00:00.000Z', endAt: '2029-10-20T13:00:00.000Z' },
       NOW,
     );
 
@@ -114,7 +124,9 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
       { desc: 'offset que cruza el día en UTC', start: '2030-02-28T22:00:00-03:00', end: '2030-02-28T23:00:00-03:00' },
       { desc: 'offset positivo que retrocede el día en UTC', start: '2030-03-01T01:00:00+05:30', end: '2030-03-01T02:00:00+05:30' },
     ])('acepta la fecha límite válida $desc sin alterarla', ({ start, end }) => {
-      const { errors, value } = validateCreateMatch({ ...VALID_BODY, startAt: start, endAt: end }, NOW);
+      // SCRUM-93: `now` a 30 días del partido, dentro del horizonte de 365 d.
+      const now = new Date(Date.parse(start) - 30 * 86_400_000);
+      const { errors, value } = validateCreateMatch({ ...VALID_BODY, startAt: start, endAt: end }, now);
 
       expect(errors).toEqual([]);
       expect(value?.startAt.getTime()).toBe(new Date(start).getTime());
