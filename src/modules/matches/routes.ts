@@ -84,7 +84,8 @@ export function matchesRouter(options: MatchesRouterOptions): Router {
     res.status(200).json({ status: 'success', data: detail });
   }));
 
-  // 6. DELETE /matches/:matchId — cancelar (soft, idempotente, solo owner, desde propuesto|confirmado) → 204
+  // 6. DELETE /matches/:matchId — cancelar (soft, idempotente; owner desde propuesto|confirmado,
+  //    capitán rival desde confirmado; nadie desde la hora de inicio — SCRUM-19) → 204
   router.delete('/:matchId', asyncHandler(async (req: Request, res: Response) => {
     const matchId = parseMatchId(req.params.matchId);
     await service.cancel(authenticatedUserId(req), matchId);

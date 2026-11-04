@@ -94,6 +94,10 @@ export interface StoredMatch {
   ownerId: string;
   createdAt: Date;
   updatedAt: Date;
+  /** SCRUM-19: registro de cancelación (null/false salvo tras un DELETE). */
+  cancelledAt: Date | null;
+  cancelledById: string | null;
+  lateCancellation: boolean;
 }
 
 export interface StoredMatchTeam {
@@ -571,7 +575,8 @@ function compareMatches(a: StoredMatch, b: StoredMatch, orderBy: Record<string, 
       const an = av instanceof Date ? av.getTime() : av;
       const bn = bv instanceof Date ? bv.getTime() : bv;
       if (an === bn) continue;
-      const cmp = an < bn ? -1 : 1;
+      // Campos de orden usados: escalares no nulos (startAt, id, createdAt…).
+      const cmp = (an as string | number | boolean) < (bn as string | number | boolean) ? -1 : 1;
       return dir === 'desc' ? -cmp : cmp;
     }
   }
@@ -1065,6 +1070,9 @@ const prisma: MockClient = {
         ownerId: args.data.ownerId,
         createdAt,
         updatedAt: createdAt,
+        cancelledAt: null,
+        cancelledById: null,
+        lateCancellation: false,
       };
       matchesById.set(match.id, match);
       return { ...match };
@@ -1491,6 +1499,9 @@ export function __seedMatch(overrides: {
   ownerId: string;
   createdAt?: Date;
   updatedAt?: Date;
+  cancelledAt?: Date | null;
+  cancelledById?: string | null;
+  lateCancellation?: boolean;
 }): StoredMatch {
   matchCounter += 1;
   const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
@@ -1504,6 +1515,9 @@ export function __seedMatch(overrides: {
     ownerId: overrides.ownerId,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
+    cancelledAt: overrides.cancelledAt ?? null,
+    cancelledById: overrides.cancelledById ?? null,
+    lateCancellation: overrides.lateCancellation ?? false,
   };
   matchesById.set(match.id, match);
   return match;

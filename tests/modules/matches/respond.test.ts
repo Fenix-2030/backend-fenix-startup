@@ -59,7 +59,8 @@ describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (
       myTeamSide: 'rival',
       canAccept: false,
       canReject: false,
-      canCancel: false,
+      // SCRUM-19: el capitán rival cancela un confirmado antes del inicio.
+      canCancel: true,
     });
 
     const get = await request(app)

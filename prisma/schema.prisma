@@ -21,7 +21,9 @@ model User {
   sessionsValidAfter DateTime?
   teams              TeamMember[]
   venues             Venue[]
-  matches            Match[]
+  matches            Match[]      @relation("MatchOwner")
+  /// SCRUM-19: partidos que este usuario canceló (registro de cancelación).
+  cancelledMatches   Match[]      @relation("MatchCancelledBy")
   comunas            UserComuna[]
 
   @@map("users")
@@ -95,18 +97,25 @@ model Venue {
 // soporta CHECK). Cancelación = soft (status "cancelado", la fila se conserva).
 // FKs venue/owner: onDelete RESTRICT (default) — Venue y User usan soft-delete.
 model Match {
-  id        String      @id @default(cuid())
-  sport     String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
-  venueId   String
-  venue     Venue       @relation(fields: [venueId], references: [id])
-  startAt   DateTime
-  endAt     DateTime
-  status    String      @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
-  ownerId   String
-  owner     User        @relation(fields: [ownerId], references: [id])
-  teams     MatchTeam[]
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id               String      @id @default(cuid())
+  sport            String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  venueId          String
+  venue            Venue       @relation(fields: [venueId], references: [id])
+  startAt          DateTime
+  endAt            DateTime
+  status           String      @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
+  ownerId          String
+  owner            User        @relation("MatchOwner", fields: [ownerId], references: [id])
+  teams            MatchTeam[]
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  // SCRUM-19: registro de la cancelación (DELETE /api/matches/:id). null en los
+  // no cancelados y en los cancelados legados (antes de SCRUM-19 o por archivar equipo).
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?       @relation("MatchCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
+  lateCancellation Boolean     @default(false)
 
   @@index([venueId])
   @@index([ownerId])

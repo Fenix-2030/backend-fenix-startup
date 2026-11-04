@@ -10,6 +10,8 @@ import {
   type ProposalActors,
   type ProposalScenario,
   freezeMatchesClock,
+  FUTURE_START,
+  MATCHES_TEST_NOW,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -90,7 +92,7 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
     expect(__storedMatchById(match.id)?.status).toBe('rechazado');
   });
 
-  it('AC-13: el capitán rival → 403 sin cambios', async () => {
+  it('AC-13 + SCRUM-19 AC-03: el capitán rival sobre un propuesto → 403 sin cambios (lo rechaza, no lo cancela)', async () => {
     const match = seedSidedMatch(scenario, actors.proposer.id);
 
     const res = await request(app)
@@ -98,7 +100,10 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
       .set('Authorization', bearer(actors.rivalCaptain));
 
     expect(res.status).toBe(403);
-    expect(res.body).toEqual({ status: 'error', message: 'Solo el dueño del partido puede realizar esta acción' });
+    expect(res.body).toEqual({
+      status: 'error',
+      message: 'Un partido propuesto lo cancela quien lo propuso; tú puedes rechazarlo',
+    });
     expect(__storedMatchById(match.id)?.status).toBe('propuesto');
   });
 
@@ -110,6 +115,7 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
       .set('Authorization', bearer(actors.proposerPlayer));
 
     expect(res.status).toBe(403);
+    expect(res.body).toEqual({ status: 'error', message: 'Solo los capitanes pueden cancelar el partido' });
   });
 
   it('AC-13: un no participante → 404 (sin leak)', async () => {
@@ -123,7 +129,7 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
     expect(__storedMatchById(match.id)?.status).toBe('propuesto');
   });
 
-  it('AC-13: la transición usa updateMany condicionado a propuesto|confirmado', async () => {
+  it('AC-13 + SCRUM-19: la transición usa updateMany condicionado al estado, al owner y a startAt > now', async () => {
     const match = seedSidedMatch(scenario, actors.proposer.id);
     const spy = jest.spyOn(mockPrisma.match, 'updateMany');
     const updateSpy = jest.spyOn(mockPrisma.match, 'update');
@@ -131,8 +137,13 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
     await request(app).delete(`/api/matches/${match.id}`).set('Authorization', bearer(actors.proposer));
 
     expect(spy).toHaveBeenCalledWith({
-      where: { id: match.id, status: { in: ['propuesto', 'confirmado'] } },
-      data: { status: 'cancelado' },
+      where: { id: match.id, status: 'propuesto', startAt: { gt: MATCHES_TEST_NOW }, ownerId: actors.proposer.id },
+      data: {
+        status: 'cancelado',
+        cancelledAt: MATCHES_TEST_NOW,
+        cancelledById: actors.proposer.id,
+        lateCancellation: false,
+      },
     });
     expect(updateSpy).not.toHaveBeenCalled();
     spy.mockRestore();
@@ -158,7 +169,7 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
   });
 
   it('AC-20: el owner puede cancelar un partido legado (side NULL)', async () => {
-    const legacy = seedLegacyMatch(scenario, actors.proposer.id);
+    const legacy = seedLegacyMatch(scenario, actors.proposer.id, { startAt: new Date(FUTURE_START) });
 
     const res = await request(app)
       .delete(`/api/matches/${legacy.id}`)
