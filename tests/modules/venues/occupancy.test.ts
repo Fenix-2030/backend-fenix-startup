@@ -7,6 +7,7 @@ import {
   QUERY_INVALID_MESSAGE,
   validateOccupancyQuery,
 } from '../../../src/modules/venues/validation';
+import { REPEATED_QUERY_PARAM_ERROR, UNKNOWN_QUERY_PARAM_ERROR } from '../../../src/utils/queryParams';
 import { toVenueOccupancy } from '../../../src/modules/venues/serialization';
 
 /**
@@ -66,16 +67,32 @@ describe('validateOccupancyQuery (SCRUM-24, AC-07)', () => {
     [{ days: '+1' }, 'days'],
     [{ days: '1e1' }, 'days'],
     [{ days: '' }, 'days'],
-    [{ days: ['1', '2'] }, 'days'],
     [{ from: '2026-02-30' }, 'from'],
     [{ from: '05-12-2026' }, 'from'],
     [{ from: '' }, 'from'],
-    [{ from: ['2026-12-05', '2026-12-06'] }, 'from'],
   ])('rechaza %j en %s', (query, field) => {
     const { errors, value } = validateOccupancyQuery(query, NOW);
     expect(value).toBeNull();
     expect(errors).toEqual([
       { field, message: field === 'from' ? OCCUPANCY_FROM_ERROR : OCCUPANCY_DAYS_ERROR },
+    ]);
+  });
+
+  // SCRUM-92: forma de la query antes que los valores (rejectUnknownQuery).
+  it.each([
+    [{ foo: '1' }, 'foo', UNKNOWN_QUERY_PARAM_ERROR],
+    [{ from: '2026-12-05', foo: '1' }, 'foo', UNKNOWN_QUERY_PARAM_ERROR],
+    [{ Days: '3' }, 'Days', UNKNOWN_QUERY_PARAM_ERROR],
+    [{ days: ['1', '2'] }, 'days', REPEATED_QUERY_PARAM_ERROR],
+    [{ from: ['2026-12-05', '2026-12-06'] }, 'from', REPEATED_QUERY_PARAM_ERROR],
+    [{ from: { x: '2026-12-05' } }, 'from', REPEATED_QUERY_PARAM_ERROR],
+  ])('SCRUM-92: rechaza la forma %j en %s', (query, field, message) => {
+    expect(validateOccupancyQuery(query, NOW)).toEqual({ errors: [{ field, message }], value: null });
+  });
+
+  it('SCRUM-92: con un desconocido no valida valores (solo reporta la forma)', () => {
+    expect(validateOccupancyQuery({ foo: '1', days: '99' }, NOW).errors).toEqual([
+      { field: 'foo', message: UNKNOWN_QUERY_PARAM_ERROR },
     ]);
   });
 
@@ -213,13 +230,41 @@ describe('GET /api/venues/:venueId/occupancy (SCRUM-24, AC-06..AC-08)', () => {
     ['days=1.5', 'days'],
     ['from=2026-02-30', 'from'],
     ['from=05-12-2026', 'from'],
-    ['days=1&days=2', 'days'],
   ])('AC-07: %s → 400 con errors[].field = %s', async (qs, field) => {
     const res = await request(app).get(`/api/venues/venue-v/occupancy?${qs}`).set('Authorization', bearer(stranger));
     expect(res.status).toBe(400);
     expect(res.body.status).toBe('error');
     expect(res.body.message).toBe('Parámetros de búsqueda inválidos');
     expect(res.body.errors.map((e: { field: string }) => e.field)).toEqual([field]);
+  });
+
+  // SCRUM-92 AC-1: params desconocidos y repetidos en ocupación → 400 con su field.
+  it.each([
+    ['foo=1', [{ field: 'foo', message: UNKNOWN_QUERY_PARAM_ERROR }]],
+    ['from=2026-12-05&days=1&foo=1', [{ field: 'foo', message: UNKNOWN_QUERY_PARAM_ERROR }]],
+    ['foo=1&bar=2', [{ field: 'foo', message: UNKNOWN_QUERY_PARAM_ERROR }, { field: 'bar', message: UNKNOWN_QUERY_PARAM_ERROR }]],
+    ['days=1&days=2', [{ field: 'days', message: REPEATED_QUERY_PARAM_ERROR }]],
+    ['from=2026-12-05&from=2026-12-06', [{ field: 'from', message: REPEATED_QUERY_PARAM_ERROR }]],
+    ['from[x]=2026-12-05', [{ field: 'from', message: REPEATED_QUERY_PARAM_ERROR }]],
+  ])('SCRUM-92 AC-1: ?%s → 400 con errors %j', async (qs, errors) => {
+    const res = await request(app).get(`/api/venues/venue-v/occupancy?${qs}`).set('Authorization', bearer(stranger));
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ status: 'error', message: 'Parámetros de búsqueda inválidos', errors });
+  });
+
+  it('SCRUM-92 AC-2: from y days válidos juntos siguen dando 200', async () => {
+    seed('venue-v', 'confirmado', CL('2026-12-05', '10:00'), CL('2026-12-05', '11:00'));
+    const res = await request(app)
+      .get('/api/venues/venue-v/occupancy?days=1&from=2026-12-05')
+      .set('Authorization', bearer(stranger));
+    expect(res.status).toBe(200);
+    expect(res.body.data.blocks).toHaveLength(1);
+  });
+
+  it('SCRUM-92: param desconocido → 400 antes que el 404 de cancha', async () => {
+    const res = await request(app).get('/api/venues/no-existe/occupancy?foo=1').set('Authorization', bearer(stranger));
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toEqual([{ field: 'foo', message: UNKNOWN_QUERY_PARAM_ERROR }]);
   });
 
   it('AC-08: sin token → 401', async () => {

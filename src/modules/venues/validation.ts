@@ -454,12 +454,23 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
  *   days: entero decimal sin signo 1..14; por defecto 7.
  * Un param repetido llega como array → 400. `now` es inyectable para tests.
  */
+export const OCCUPANCY_QUERY_PARAMS: readonly string[] = ['from', 'days'];
+
 export function validateOccupancyQuery(query: unknown, now: Date = new Date()): ValidationResult<OccupancyQuery> {
   const record = asRecord(query);
+  // SCRUM-92: primero la forma (params desconocidos, repetidos o anidados);
+  // si falla, se responde solo con esos errores, sin validar valores.
+  const shapeErrors = rejectUnknownQuery(record, OCCUPANCY_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
   const errors: FieldError[] = [];
 
   let from: CalendarDate | null = santiagoCalendarDateOf(now);
   if (record.from !== undefined) {
+    // SCRUM-92: rejectUnknownQuery ya rechazó from no-texto (repetido/anidado);
+    // el ternario queda como defensa y para el narrowing de TS.
+    /* istanbul ignore next */
     from = typeof record.from === 'string' ? parseCalendarDate(record.from) : null;
     if (from === null) {
       errors.push({ field: 'from', message: OCCUPANCY_FROM_ERROR });
