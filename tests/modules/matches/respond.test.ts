@@ -88,6 +88,7 @@ describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (
         where: {
           id: match.id,
           status: 'propuesto',
+          startAt: { gt: expect.any(Date) },
           ownerId: { not: actors.rivalCaptain.id },
           teams: {
             some: { side: 'rival', team: { members: { some: { userId: actors.rivalCaptain.id, role: 'capitan' } } } },

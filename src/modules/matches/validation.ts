@@ -11,6 +11,8 @@ import { SPORTS, type Sport } from '../teams/validation';
  *   side:   'proponente' | 'rival'             (null solo en partidos legados)
  * Fechas: ISO 8601 (el FE envía ISO UTC); `endAt > startAt` y `startAt` en el
  * futuro se validan acá (sin CHECK a nivel DB, Prisma no lo soporta).
+ * SCRUM-24 (R3): inicio :00/:30 y duración de 60, 90 o 120 min; los errores
+ * de bloque se acumulan en errors[] con los demás.
  */
 export type MatchStatus = 'propuesto' | 'confirmado' | 'rechazado' | 'cancelado';
 
@@ -52,7 +54,8 @@ export interface ListMatchesQuery {
 export const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /** ISO 8601 estricto con segundos obligatorios, Z o offset numérico. */
-const ISO_8601_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 /** Enteros decimales sin signo (sin espacios, sin exponentes, sin decimales). */
 const UNSIGNED_INT_PATTERN = /^\d{1,10}$/;
@@ -70,6 +73,11 @@ export const SAME_TEAM_ERROR = 'El equipo rival debe ser distinto del equipo pro
 export const TEAM_IDS_REMOVED_ERROR = 'teamIds ya no se acepta: usa proposerTeamId y rivalTeamId';
 export const START_AT_ERROR = 'startAt debe ser una fecha ISO 8601 en el futuro';
 export const END_AT_ERROR = 'endAt debe ser una fecha ISO 8601 posterior a startAt';
+/** SCRUM-24 (R3): bloques horarios. */
+export const BLOCK_START_ERROR = 'El partido debe empezar en punto o y media (por ejemplo 19:00 o 19:30)';
+export const BLOCK_DURATION_ERROR = 'La duración debe ser de 60, 90 o 120 minutos';
+/** Duraciones admitidas en minutos (SCRUM-24, R3). */
+export const BLOCK_DURATIONS_MINUTES: readonly number[] = [60, 90, 120];
 export const STATUS_QUERY_ERROR =
   'El status debe ser "propuesto", "confirmado", "rechazado" o "cancelado"';
 export const SCOPE_QUERY_ERROR = 'El scope debe ser "all", "received" o "sent"';
@@ -94,16 +102,54 @@ function validateId(raw: unknown, field: string, message: string): { errors: Fie
   return { errors: [], value: raw };
 }
 
-/** ISO 8601 válido → Date; `null` = inválido (con error propio del caller). */
+/**
+ * ISO 8601 válido → Date; `null` = inválido (con error propio del caller).
+ * Rechaza fechas inexistentes que `Date` acepta por rollover (30-feb → 2-mar,
+ * 24:00 → día siguiente; SCRUM-90): los componentes escritos en el string deben
+ * coincidir con los de la `Date` resultante, leídos en UTC tras deshacer el offset.
+ */
 function validateIsoDate(raw: unknown): Date | null {
-  if (typeof raw !== 'string' || !ISO_8601_PATTERN.test(raw)) {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const match = ISO_8601_PATTERN.exec(raw);
+  if (match === null) {
     return null;
   }
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
     return null;
   }
+  const [, year, month, day, hour, minute, second, , zone, sign, offsetHours, offsetMinutes] = match;
+  const offsetMs =
+    zone === 'Z' ? 0 : (sign === '-' ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes)) * 60_000;
+  // Hora local del string = instante UTC + offset.
+  const local = new Date(date.getTime() + offsetMs);
+  if (
+    local.getUTCFullYear() !== Number(year) ||
+    local.getUTCMonth() + 1 !== Number(month) ||
+    local.getUTCDate() !== Number(day) ||
+    local.getUTCHours() !== Number(hour) ||
+    local.getUTCMinutes() !== Number(minute) ||
+    local.getUTCSeconds() !== Number(second)
+  ) {
+    return null;
+  }
   return date;
+}
+
+/**
+ * SCRUM-24 (R3): inicio en punto o y media, sin segundos ni milisegundos. Se
+ * evalúa sobre el instante UTC: America/Santiago usa offsets de horas enteras
+ * (−03/−04), así que :00/:30 en UTC es :00/:30 en hora de Chile.
+ */
+function isBlockStart(startAt: Date): boolean {
+  const minutes = startAt.getUTCMinutes();
+  return (minutes === 0 || minutes === 30) && startAt.getUTCSeconds() === 0 && startAt.getUTCMilliseconds() === 0;
+}
+
+function isBlockDuration(startAt: Date, endAt: Date): boolean {
+  return BLOCK_DURATIONS_MINUTES.some((minutes) => endAt.getTime() - startAt.getTime() === minutes * 60_000);
 }
 
 /**
@@ -137,9 +183,15 @@ export function validateCreateMatch(
   const endAt = validateIsoDate(record.endAt);
   if (startAt === null || startAt.getTime() <= now.getTime()) {
     errors.push({ field: 'startAt', message: START_AT_ERROR });
+  } else if (!isBlockStart(startAt)) {
+    // SCRUM-24: el error de bloque solo si la fecha ya es válida y futura.
+    errors.push({ field: 'startAt', message: BLOCK_START_ERROR });
   }
   if (endAt === null || (startAt !== null && endAt.getTime() <= startAt.getTime())) {
     errors.push({ field: 'endAt', message: END_AT_ERROR });
+  } else if (startAt !== null && !isBlockDuration(startAt, endAt)) {
+    // SCRUM-24: la duración solo con ambas fechas válidas y endAt > startAt.
+    errors.push({ field: 'endAt', message: BLOCK_DURATION_ERROR });
   }
 
   if (

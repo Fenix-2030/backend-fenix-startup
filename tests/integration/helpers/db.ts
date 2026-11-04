@@ -105,15 +105,22 @@ export async function seedWorld(): Promise<IntWorld> {
 /** Inserta un partido con lados (o legado si `legacy`) directo en la base. */
 export async function insertMatch(
   world: IntWorld,
-  options: { status?: string; startAt?: Date; rivalTeamId?: string; legacy?: boolean } = {},
+  options: {
+    status?: string;
+    startAt?: Date;
+    endAt?: Date;
+    venueId?: string;
+    rivalTeamId?: string;
+    legacy?: boolean;
+  } = {},
 ): Promise<string> {
   const startAt = options.startAt ?? new Date('2030-01-15T18:00:00.000Z');
   const match = await prisma.match.create({
     data: {
       sport: 'futbol',
-      venueId: world.venueId,
+      venueId: options.venueId ?? world.venueId,
       startAt,
-      endAt: new Date(startAt.getTime() + 3600_000),
+      endAt: options.endAt ?? new Date(startAt.getTime() + 3600_000),
       status: options.status ?? 'propuesto',
       ownerId: world.proposer.id,
     },

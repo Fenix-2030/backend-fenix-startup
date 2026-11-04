@@ -111,6 +111,8 @@ model Match {
   @@index([venueId])
   @@index([ownerId])
   @@index([startAt])
+  // SCRUM-24: ocupación de cancha y aviso de horario ocupado (venueId + rango de startAt).
+  @@index([venueId, startAt])
   @@map("matches")
 }
 

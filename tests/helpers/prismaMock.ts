@@ -282,10 +282,15 @@ interface MockClient {
     findMany(args: {
       where?: Record<string, unknown>;
       include?: MatchIncludeArgs;
+      select?: Record<string, boolean>;
       orderBy?: Record<string, 'asc' | 'desc'>[];
       skip?: number;
       take?: number;
-    }): Promise<(StoredMatch & MatchIncludes)[]>;
+    }): Promise<(StoredMatch & MatchIncludes)[] | Partial<StoredMatch>[]>;
+    findFirst(args: {
+      where: Record<string, unknown>;
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredMatch> | null>;
     count(args: { where?: Record<string, unknown> }): Promise<number>;
     update(args: { where: { id: string }; data: Partial<StoredMatch> }): Promise<StoredMatch>;
     updateMany(args: { where: Record<string, unknown>; data: Partial<StoredMatch> }): Promise<{ count: number }>;
@@ -513,8 +518,8 @@ function matchMatchTeamFilter(link: StoredMatchTeam, filter: Record<string, unkn
 }
 
 /**
- * Emula el `where` de match (findMany/count/updateMany): id, ownerId, status
- * (igualdad o `in`), startAt (`gt`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
+ * Emula el `where` de match (findMany/findFirst/count/updateMany): id, ownerId,
+ * status, venueId (igualdad o `in`), startAt/endAt (`gt`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
  */
 function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): boolean {
   for (const [key, cond] of Object.entries(where)) {
@@ -526,7 +531,14 @@ function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): bo
       if (key === 'AND' ? !results.every(Boolean) : !results.some(Boolean)) return false;
       continue;
     }
-    if (key === 'id' || key === 'ownerId' || key === 'status' || key === 'startAt') {
+    if (
+      key === 'id' ||
+      key === 'ownerId' ||
+      key === 'status' ||
+      key === 'startAt' ||
+      key === 'endAt' ||
+      key === 'venueId'
+    ) {
       if (!matchScalar(match[key], cond)) return false;
       continue;
     }
@@ -564,6 +576,19 @@ function compareMatches(a: StoredMatch, b: StoredMatch, orderBy: Record<string, 
     }
   }
   return 0;
+}
+
+/** Proyección `select` de match sobre campos escalares (copias). */
+function selectMatchFields(match: StoredMatch, select: Record<string, boolean>): Partial<StoredMatch> {
+  const out: Record<string, unknown> = {};
+  for (const [field, enabled] of Object.entries(select)) {
+    if (!enabled) continue;
+    if (!(field in match)) {
+      throw new Error(`prismaMock: select de match no soportado: ${field}`);
+    }
+    out[field] = match[field as keyof StoredMatch];
+  }
+  return out as Partial<StoredMatch>;
 }
 
 function findMatchTeams(matchId: string): StoredMatchTeam[] {
@@ -1036,10 +1061,11 @@ const prisma: MockClient = {
     async findMany(args: {
       where?: Record<string, unknown>;
       include?: MatchIncludeArgs;
+      select?: Record<string, boolean>;
       orderBy?: Record<string, 'asc' | 'desc'>[];
       skip?: number;
       take?: number;
-    }): Promise<(StoredMatch & MatchIncludes)[]> {
+    }): Promise<(StoredMatch & MatchIncludes)[] | Partial<StoredMatch>[]> {
       if (!args.where || Object.keys(args.where).length === 0) {
         // AC-17 (SCRUM-39): prohibido listar partidos sin filtro SQL.
         throw new Error('prismaMock: match.findMany sin where está prohibido (SCRUM-39 AC-17)');
@@ -1048,7 +1074,24 @@ const prisma: MockClient = {
       let rows = filterMatches(args.where).sort((a, b) => compareMatches(a, b, orderBy));
       const skip = args.skip ?? 0;
       rows = args.take !== undefined ? rows.slice(skip, skip + args.take) : rows.slice(skip);
+      if (args.select) {
+        const select = args.select;
+        return rows.map((match) => selectMatchFields(match, select));
+      }
       return rows.map((match) => attachMatchIncludes(match, args.include));
+    },
+    async findFirst(args: {
+      where: Record<string, unknown>;
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredMatch> | null> {
+      if (!args.where || Object.keys(args.where).length === 0) {
+        throw new Error('prismaMock: match.findFirst sin where está prohibido');
+      }
+      const [first] = filterMatches(args.where);
+      if (!first) {
+        return null;
+      }
+      return args.select ? selectMatchFields(first, args.select) : { ...first };
     },
     async count(args: { where?: Record<string, unknown> }): Promise<number> {
       return filterMatches(args.where).length;
