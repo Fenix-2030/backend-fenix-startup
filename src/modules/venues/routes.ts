@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { parseIdParam } from '../../utils/validation';
 import { VenuesService } from './service';
 import {
   QUERY_INVALID_MESSAGE,
@@ -30,10 +31,7 @@ function authenticatedUserId(req: Request): string {
 }
 
 function parseVenueId(raw: string): string {
-  if (!VENUE_ID_PATTERN.test(raw)) {
-    throw new ApiError(400, INVALID_VENUE_ID_MESSAGE);
-  }
-  return raw;
+  return parseIdParam(raw, VENUE_ID_PATTERN, INVALID_VENUE_ID_MESSAGE);
 }
 
 /**

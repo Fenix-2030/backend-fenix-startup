@@ -1,4 +1,5 @@
 import type { FieldError } from '../../utils/httpError';
+import { asRecord, type ValidationResult } from '../../utils/validation';
 import { validateOptionalComunaIds } from '../comunas/validation';
 
 export interface RegisterInput {
@@ -12,11 +13,6 @@ export interface RegisterInput {
 export interface LoginInput {
   email: string;
   password: string;
-}
-
-export interface ValidationResult<T> {
-  errors: FieldError[];
-  value: T | null;
 }
 
 const EMAIL_MAX_LENGTH = 254;
@@ -61,10 +57,6 @@ function validateNombre(raw: unknown): { errors: FieldError[]; value: string | n
     return { errors: [{ field: 'nombre', message: NOMBRE_ERROR }], value: null };
   }
   return { errors: [], value: nombre };
-}
-
-function asRecord(body: unknown): Record<string, unknown> {
-  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
 }
 
 export function validateRegister(body: unknown): ValidationResult<RegisterInput> {

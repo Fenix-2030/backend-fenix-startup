@@ -1,5 +1,6 @@
 import { rejectUnknownQuery } from '../../utils/queryParams';
 import type { FieldError } from '../../utils/httpError';
+import { asRecord, isHttpUrl, type ValidationResult } from '../../utils/validation';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
 import { parseCalendarDate, santiagoCalendarDateOf, type CalendarDate } from '../../utils/santiagoDate';
@@ -14,11 +15,6 @@ import { parseCalendarDate, santiagoCalendarDateOf, type CalendarDate } from '..
  * POST y editable (pero no anulable) en el PATCH. Acá se valida solo la FORMA;
  * que exista en el catálogo lo verifica el servicio (resolveComunas).
  */
-export interface ValidationResult<T> {
-  errors: FieldError[];
-  value: T | null;
-}
-
 export interface CreateVenueInput {
   name: string;
   sports: Sport[];
@@ -98,10 +94,6 @@ export const QUERY_INVALID_MESSAGE = 'Parámetros de búsqueda inválidos';
 
 /** Forma de un id de equipo (cuid de Prisma; mismo patrón que teams/routes). */
 const TEAM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
-
-function asRecord(body: unknown): Record<string, unknown> {
-  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
-}
 
 function validateTrimmedString(
   raw: unknown,
@@ -186,17 +178,6 @@ function validateComunaId(raw: unknown): { errors: FieldError[]; value: string |
     return { errors: [{ field: COMUNA_ID_FIELD, message: comunaInvalidMessage(raw) }], value: null };
   }
   return { errors: [], value: raw };
-}
-
-/** Las URLs de fotos solo se VALIDAN (protocolo http/https + longitud); el BE nunca las fetchea (anti-SSRF). */
-function isHttpUrl(raw: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return false;
-  }
-  return url.protocol === 'http:' || url.protocol === 'https:';
 }
 
 /** photos opcional: ausente → []. Si viene: array de 0..5 URLs http(s) de hasta 2048. */

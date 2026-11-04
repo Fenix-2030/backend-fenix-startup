@@ -1,5 +1,6 @@
 import type { FieldError } from '../../utils/httpError';
 import { rejectUnknownQuery } from '../../utils/queryParams';
+import { asRecord, isHttpUrl, type ValidationResult } from '../../utils/validation';
 import { validateComunaIds, validateOptionalComunaIds } from '../comunas/validation';
 
 /**
@@ -13,11 +14,6 @@ export type MemberRole = 'capitan' | 'jugador';
 
 export const SPORTS: readonly Sport[] = ['futbol', 'basquetbol', 'otro'];
 export const ROLES: readonly MemberRole[] = ['capitan', 'jugador'];
-
-export interface ValidationResult<T> {
-  errors: FieldError[];
-  value: T | null;
-}
 
 export interface CreateTeamInput {
   name: string;
@@ -56,10 +52,6 @@ export const EMAIL_ERROR = 'El email es inválido';
 export const ROLE_ERROR = 'El rol debe ser "capitan" o "jugador"';
 export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
 
-function asRecord(body: unknown): Record<string, unknown> {
-  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
-}
-
 function validateName(raw: unknown): { errors: FieldError[]; value: string | null } {
   if (typeof raw !== 'string') {
     return { errors: [{ field: 'name', message: NAME_ERROR }], value: null };
@@ -93,13 +85,7 @@ function validateLogoUrl(raw: unknown): {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > LOGO_URL_MAX_LENGTH) {
     return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
   }
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+  if (!isHttpUrl(raw)) {
     return { errors: [{ field: 'logoUrl', message: LOGO_URL_ERROR }], value: undefined };
   }
   return { errors: [], value: raw };

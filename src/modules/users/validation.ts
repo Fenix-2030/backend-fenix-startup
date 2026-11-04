@@ -1,17 +1,8 @@
-import type { FieldError } from '../../utils/httpError';
+import { asRecord, type ValidationResult } from '../../utils/validation';
 import { validateComunaIds } from '../comunas/validation';
 
 export interface ReplaceComunasInput {
   comunaIds: string[];
-}
-
-export interface ValidationResult<T> {
-  errors: FieldError[];
-  value: T | null;
-}
-
-function asRecord(body: unknown): Record<string, unknown> {
-  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
 }
 
 /** Body de PUT /users/me/comunas: `{ comunaIds }` OBLIGATORIO (validación compartida). */
