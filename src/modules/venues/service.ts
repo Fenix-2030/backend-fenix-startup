@@ -16,6 +16,7 @@ import {
 import { findTeamVenuePage } from './teamOrderQuery';
 import {
   COMUNA_ID_FIELD,
+  LAT_LNG_TOGETHER_ERROR,
   QUERY_INVALID_MESSAGE,
   VENUE_INVALID_MESSAGE,
   type CreateVenueInput,
@@ -27,6 +28,7 @@ import {
 const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
 const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acción';
 const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
+const VENUE_CHANGED_MESSAGE = 'La cancha cambió, intenta de nuevo';
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
 
 /** SCRUM-24: tope defensivo de bloques (la ventana de ≤ 14 días acota el volumen). */
@@ -234,22 +236,45 @@ export class VenuesService {
 
   /** Edición parcial (solo owner). Cancha archivada → 409. */
   async update(userId: string, venueId: string, patch: UpdateVenueInput): Promise<VenueDetailView> {
-    const venue = await this.findOwned(userId, venueId);
+    let venue = await this.findOwned(userId, venueId);
     if (venue.archived) {
       throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
     }
     if (patch.comunaId !== undefined) {
       await assertComunaExists(patch.comunaId, VENUE_INVALID_MESSAGE);
     }
-    // SCRUM-33 (3): escritura condicional. Si un DELETE concurrente archivó la
-    // cancha entre la lectura de arriba y esta escritura, no se edita una cancha
-    // archivada: count 0 → el mismo 409 que si ya estuviera archivada al leer.
-    const { count } = await prisma.venue.updateMany({
-      where: { id: venueId, ownerId: userId, archived: false },
-      data: patch,
-    });
-    if (count === 0) {
-      throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+    // SCRUM-102: si el body toca lat/lng, el par RESULTANTE (body + estado
+    // actual) debe ser ambos números o ambos null (misma regla que el POST).
+    const touchesCoords = patch.lat !== undefined || patch.lng !== undefined;
+    for (let attempt = 1; ; attempt += 1) {
+      if (touchesCoords) {
+        assertResultingLatLngPair(patch, venue);
+      }
+      // SCRUM-33 (3): escritura condicional. Si un DELETE concurrente archivó la
+      // cancha entre la lectura y esta escritura, no se edita una cancha
+      // archivada: count 0 → el mismo 409 que si ya estuviera archivada al leer.
+      // SCRUM-102: con lat/lng en el body, además condiciona sobre el par leído
+      // (sin TOCTOU: un PATCH concurrente no puede dejar un par mixto).
+      const { count } = await prisma.venue.updateMany({
+        where: touchesCoords
+          ? { id: venueId, ownerId: userId, archived: false, lat: venue.lat, lng: venue.lng }
+          : { id: venueId, ownerId: userId, archived: false },
+        data: patch,
+      });
+      if (count === 1) {
+        break;
+      }
+      if (!touchesCoords) {
+        throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+      }
+      // Se relee: archivada → 409; si cambió el par, se reevalúa UNA vez.
+      venue = await this.findOwned(userId, venueId);
+      if (venue.archived) {
+        throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+      }
+      if (attempt >= 2) {
+        throw new ApiError(409, VENUE_CHANGED_MESSAGE);
+      }
     }
     const updated = await prisma.venue.findUnique({ where: { id: venueId }, include: WITH_COMUNA });
     if (!updated) {
@@ -286,5 +311,21 @@ export class VenuesService {
       throw new ApiError(403, NOT_OWNER_MESSAGE);
     }
     return venue;
+  }
+}
+
+/**
+ * SCRUM-102: par lat/lng resultante = (lat del body si viene, si no el actual;
+ * ídem lng). Mixto (uno null y el otro número) → 400 `latLng`, mismo campo y
+ * mensaje que el POST. Un par legado mixto solo se rechaza si el body toca lat/lng.
+ */
+function assertResultingLatLngPair(
+  patch: UpdateVenueInput,
+  current: { lat: number | null; lng: number | null },
+): void {
+  const lat = patch.lat !== undefined ? patch.lat : current.lat;
+  const lng = patch.lng !== undefined ? patch.lng : current.lng;
+  if ((lat === null) !== (lng === null)) {
+    throw new ApiError(400, VENUE_INVALID_MESSAGE, [{ field: 'latLng', message: LAT_LNG_TOGETHER_ERROR }]);
   }
 }
