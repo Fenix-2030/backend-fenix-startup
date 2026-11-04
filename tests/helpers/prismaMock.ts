@@ -259,7 +259,7 @@ interface MockClient {
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes>;
     updateMany(args: {
-      where: { id: string; ownerId?: string; archived?: boolean };
+      where: { id: string; ownerId?: string; archived?: boolean; lat?: number | null; lng?: number | null };
       data: Partial<StoredVenue>;
     }): Promise<{ count: number }>;
     count(args: { where?: Record<string, unknown> }): Promise<number>;
@@ -1012,10 +1012,11 @@ const prisma: MockClient = {
      * el servicio (id, ownerId, archived); cualquier otra LANZA (fail-closed).
      */
     async updateMany(args: {
-      where: { id: string; ownerId?: string; archived?: boolean };
+      where: { id: string; ownerId?: string; archived?: boolean; lat?: number | null; lng?: number | null };
       data: Partial<StoredVenue>;
     }): Promise<{ count: number }> {
-      const allowed = new Set(['id', 'ownerId', 'archived']);
+      // SCRUM-102: lat/lng (igualdad, null = IS NULL) para la escritura condicional del par.
+      const allowed = new Set(['id', 'ownerId', 'archived', 'lat', 'lng']);
       for (const key of Object.keys(args.where)) {
         if (!allowed.has(key)) {
           throw new Error(`prismaMock.venue.updateMany: filtro no soportado "${key}"`);
@@ -1025,7 +1026,9 @@ const prisma: MockClient = {
       if (
         !venue ||
         (args.where.ownerId !== undefined && venue.ownerId !== args.where.ownerId) ||
-        (args.where.archived !== undefined && venue.archived !== args.where.archived)
+        (args.where.archived !== undefined && venue.archived !== args.where.archived) ||
+        (args.where.lat !== undefined && (venue.lat ?? null) !== args.where.lat) ||
+        (args.where.lng !== undefined && (venue.lng ?? null) !== args.where.lng)
       ) {
         return { count: 0 };
       }
