@@ -578,6 +578,24 @@ function compareMatches(a: StoredMatch, b: StoredMatch, orderBy: Record<string, 
   return 0;
 }
 
+/**
+ * SCRUM-96: `include: { user: { select } }` proyecta solo los campos en `true`
+ * (como Prisma), para que los tests unit detecten si el service lee el email.
+ */
+function projectUser(user: StoredUser, include: boolean | object): StoredUser {
+  const select = typeof include === 'object' ? (include as { select?: Record<string, boolean> }).select : undefined;
+  if (!select) {
+    return { ...user };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [field, enabled] of Object.entries(select)) {
+    if (enabled) {
+      out[field] = (user as unknown as Record<string, unknown>)[field];
+    }
+  }
+  return out as unknown as StoredUser;
+}
+
 /** Proyección `select` de match sobre campos escalares (copias). */
 function selectMatchFields(match: StoredMatch, select: Record<string, boolean>): Partial<StoredMatch> {
   const out: Record<string, unknown> = {};
@@ -847,7 +865,7 @@ const prisma: MockClient = {
         if (args.include?.user) {
           const user = usersById.get(member.userId);
           if (user) {
-            out.user = { ...user };
+            out.user = projectUser(user, args.include.user);
           }
         }
         return out;
