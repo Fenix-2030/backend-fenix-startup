@@ -6,7 +6,10 @@ import type { ComunaView } from '../comunas/serialization';
  * wire-contract congelado en SCRUM-15:
  *   TeamSummary: { id, name, sport, logoUrl, memberCount, myRole, createdAt }
  *   TeamDetail:  { id, name, sport, logoUrl, archived, createdAt, updatedAt, members: MemberView[] }
- *   MemberView:  { userId, role, joinedAt, user: { id, email, name } }
+ *   MemberView:  { userId, role, joinedAt, user: { id, name, email? } }
+ * SCRUM-96 (decisión del founder 2026-11-04): `user.email` sale SOLO cuando el
+ * viewer es el capitán del equipo; para un jugador la clave no existe (ni
+ * `null` ni `''`), tampoco para su propio email (está en GET /api/users/me).
  * SCRUM-45: TeamSummary y TeamDetail suman `comunas: ComunaView[]` (ordenadas
  * por nombre; [] si el equipo no tiene).
  * El campo de BD `User.nombre` se serializa como `name` (contrato wire).
@@ -26,7 +29,7 @@ export interface MemberView {
   userId: string;
   role: string;
   joinedAt: string;
-  user: { id: string; email: string; name: string };
+  user: { id: string; name: string; email?: string };
 }
 
 export interface TeamDetailView {
@@ -53,8 +56,14 @@ export interface TeamRow {
 
 export interface MemberUserRow {
   id: string;
-  email: string;
+  /** Solo se lee de la base cuando el viewer es capitán (SCRUM-96). */
+  email?: string;
   nombre: string;
+}
+
+/** SCRUM-96: `includeEmail` = el viewer es el capitán del equipo. Sin default (allowlist explícita). */
+export interface MemberViewOptions {
+  includeEmail: boolean;
 }
 
 export interface TeamMemberRow {
@@ -65,17 +74,26 @@ export interface TeamMemberRow {
   team?: TeamRow | null;
 }
 
-export function toMemberView(member: TeamMemberRow): MemberView {
+export function toMemberView(member: TeamMemberRow, options: MemberViewOptions): MemberView {
   if (!member.user) {
     // Con onDelete: Cascade un miembro siempre tiene usuario; esto es solo
     // defensivo ante inconsistencia de datos (nunca ante request válido).
     throw new ApiError(500, 'Inconsistencia de datos: miembro sin usuario');
   }
+  if (options.includeEmail && member.user.email === undefined) {
+    // El service pidió email para un capitán y no lo leyó: error de programación.
+    throw new ApiError(500, 'Inconsistencia de datos: miembro sin email');
+  }
+  // Allowlist campo a campo: el email solo se agrega para el capitán.
+  const user: MemberView['user'] = { id: member.user.id, name: member.user.nombre };
+  if (options.includeEmail) {
+    user.email = member.user.email;
+  }
   return {
     userId: member.userId,
     role: member.role,
     joinedAt: member.joinedAt.toISOString(),
-    user: { id: member.user.id, email: member.user.email, name: member.user.nombre },
+    user,
   };
 }
 
@@ -101,6 +119,7 @@ export function toTeamDetail(
   team: TeamRow,
   members: TeamMemberRow[],
   comunas: ComunaView[],
+  options: MemberViewOptions,
 ): TeamDetailView {
   return {
     id: team.id,
@@ -110,7 +129,7 @@ export function toTeamDetail(
     archived: team.archived,
     createdAt: team.createdAt.toISOString(),
     updatedAt: team.updatedAt.toISOString(),
-    members: members.map(toMemberView),
+    members: members.map((member) => toMemberView(member, options)),
     comunas,
   };
 }

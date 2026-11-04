@@ -114,16 +114,25 @@ export class TeamsService {
     return { teams };
   }
 
-  /** Detalle para miembros (incluidos equipos archivados); 404 plano si no. */
+  /**
+   * Detalle para miembros (incluidos equipos archivados); 404 plano si no.
+   * SCRUM-96: el email de los miembros sale solo si el viewer es capitán; el
+   * rol se evalúa en cada request (una transferencia de capitanía surte efecto
+   * en el siguiente GET) y, si no es capitán, el email ni se lee de la base.
+   */
   async getDetail(userId: string, teamId: string): Promise<TeamDetailView> {
-    const { team } = await this.requireMember(userId, teamId);
+    const { team, role } = await this.requireMember(userId, teamId);
+    return this.buildDetail(team, role === 'capitan');
+  }
+
+  private async buildDetail(team: TeamRow, includeEmail: boolean): Promise<TeamDetailView> {
     const members = await prisma.teamMember.findMany({
-      where: { teamId },
-      include: { user: { select: { id: true, email: true, nombre: true } } },
+      where: { teamId: team.id },
+      include: { user: { select: { id: true, email: includeEmail, nombre: true } } },
       orderBy: { joinedAt: 'asc' },
     });
-    const comunas = await teamsComunas(prisma, [teamId]);
-    return toTeamDetail(team, members, comunas.get(teamId) ?? []);
+    const comunas = await teamsComunas(prisma, [team.id]);
+    return toTeamDetail(team, members, comunas.get(team.id) ?? [], { includeEmail });
   }
 
   /**
@@ -261,10 +270,11 @@ export class TeamsService {
       }
       throw err;
     }
-    return toMemberView({
-      ...member,
-      user: { id: user.id, email: user.email, nombre: user.nombre },
-    });
+    // Solo el capitán llega aquí (requireCaptain): la respuesta lleva el email (SCRUM-96, AC-3).
+    return toMemberView(
+      { ...member, user: { id: user.id, email: user.email, nombre: user.nombre } },
+      { includeEmail: true },
+    );
   }
 
   /**
@@ -332,7 +342,12 @@ export class TeamsService {
       }
       throw err;
     }
-    return this.getDetail(userId, teamId);
+    // SCRUM-96 (AC-3): la respuesta del PATCH es para quien hizo la operación
+    // COMO capitán (autorizado arriba y re-verificado con lock en la misma
+    // transacción), así que lleva los emails aunque ya no lo sea. Desde el
+    // siguiente request rige su rol actual (AC-4).
+    const { team } = await this.requireMember(userId, teamId);
+    return this.buildDetail(team, true);
   }
 
   /**
@@ -382,7 +397,10 @@ export class TeamsService {
     }
   }
 
-  private async requireMember(userId: string, teamId: string): Promise<{ team: TeamRow }> {
+  private async requireMember(
+    userId: string,
+    teamId: string,
+  ): Promise<{ team: TeamRow; role: string }> {
     const membership = await prisma.teamMember.findUnique({
       where: { teamId_userId: { teamId, userId } },
     });
@@ -393,7 +411,7 @@ export class TeamsService {
     if (!team) {
       throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
     }
-    return { team };
+    return { team, role: membership.role };
   }
 
   /** 404 si no soy miembro (o no existe) · 403 si no soy capitán · 404 si archivado. */
