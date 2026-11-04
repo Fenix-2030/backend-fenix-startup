@@ -2,6 +2,7 @@ import request from 'supertest';
 import { findTeamVenuePage, type TeamVenuePage } from '../../../src/modules/venues/teamOrderQuery';
 import { bearer, createTestApp, seedUser, type TestUser } from '../../helpers/venuesTestUtils';
 import { __resetMockPrisma, __seedTeam, __seedTeamMember, __seedVenue } from '../../helpers/prismaMock';
+import { REPEATED_QUERY_PARAM_ERROR } from '../../../src/utils/queryParams';
 
 /**
  * SCRUM-47 (AC-C3, unit): GET /api/venues?forTeamId. La SQL de orden y
@@ -138,15 +139,16 @@ describe('GET /api/venues?forTeamId (SCRUM-47, AC-C3 unit)', () => {
   });
 
   it.each([
-    { desc: 'vacío', query: 'forTeamId=' },
-    { desc: 'con caracteres inválidos', query: 'forTeamId=bad%20id!' },
-    { desc: 'repetido (array)', query: 'forTeamId=a&forTeamId=b' },
-  ])('forTeamId $desc → 400', async ({ query }) => {
+    { desc: 'vacío', query: 'forTeamId=', message: 'forTeamId debe ser un id de equipo válido' },
+    { desc: 'con caracteres inválidos', query: 'forTeamId=bad%20id!', message: 'forTeamId debe ser un id de equipo válido' },
+    // SCRUM-92: el repetido lo rechaza el chequeo de forma (mismo status y field; mensaje de repetido).
+    { desc: 'repetido (array)', query: 'forTeamId=a&forTeamId=b', message: REPEATED_QUERY_PARAM_ERROR },
+  ])('forTeamId $desc → 400', async ({ query, message }) => {
     const res = await request(app).get(`/api/venues?${query}`).set('Authorization', bearer(captain));
 
     expect(res.status).toBe(400);
     expect(res.body.message).toBe('Parámetros de búsqueda inválidos');
-    expect(res.body.errors).toEqual([{ field: 'forTeamId', message: 'forTeamId debe ser un id de equipo válido' }]);
+    expect(res.body.errors).toEqual([{ field: 'forTeamId', message }]);
   });
 
   it('comunaId inexistente → 400 antes de chequear el equipo', async () => {

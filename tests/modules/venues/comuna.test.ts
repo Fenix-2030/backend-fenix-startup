@@ -10,6 +10,7 @@ import {
   __storedVenues,
 } from '../../helpers/prismaMock';
 import { COMUNA_REQUIRED_ERROR } from '../../../src/modules/venues/validation';
+import { REPEATED_QUERY_PARAM_ERROR } from '../../../src/utils/queryParams';
 
 /**
  * SCRUM-47 (SCRUM-41 · C): comuna del catálogo en las canchas.
@@ -212,7 +213,8 @@ describe('GET /api/venues?comunaId (SCRUM-47, AC-C4 unit)', () => {
     { desc: 'inexistente', query: 'comunaId=atlantida', message: 'Comuna inválida: atlantida' },
     { desc: 'vacío', query: 'comunaId=', message: 'Comuna inválida' },
     { desc: 'forma inválida', query: 'comunaId=%3Cscript%3E', message: 'Comuna inválida' },
-    { desc: 'repetido (array)', query: 'comunaId=nunoa&comunaId=macul', message: 'Comuna inválida' },
+    // SCRUM-92: el repetido lo rechaza el chequeo de forma (mismo status y field; mensaje de repetido).
+    { desc: 'repetido (array)', query: 'comunaId=nunoa&comunaId=macul', message: REPEATED_QUERY_PARAM_ERROR },
   ])('400 Parámetros de búsqueda inválidos — $desc', async ({ query, message }) => {
     const res = await request(app).get(`/api/venues?${query}`).set('Authorization', bearer(me));
 

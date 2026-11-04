@@ -1,3 +1,4 @@
+import { rejectUnknownQuery } from '../../utils/queryParams';
 import type { FieldError } from '../../utils/httpError';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
@@ -344,12 +345,33 @@ function parseInteger(raw: unknown): number | null {
   return parsed;
 }
 
+/** SCRUM-92: params aceptados por GET /venues; cualquier otro → 400. */
+export const LIST_VENUES_QUERY_PARAMS = [
+  'city',
+  'sport',
+  'comunaId',
+  'forTeamId',
+  'includeArchived',
+  'limit',
+  'offset',
+] as const;
+
 export function validateListVenuesQuery(query: Record<string, unknown>): ValidationResult<ListVenuesQuery> {
+  // SCRUM-92: primero la forma (params desconocidos, repetidos o anidados);
+  // si falla, se responde solo con esos errores, sin validar valores.
+  const shapeErrors = rejectUnknownQuery(query, LIST_VENUES_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
+
   const errors: FieldError[] = [];
 
   const cityRaw = query.city;
   let city: string | null = null;
   if (cityRaw !== undefined) {
+    // SCRUM-92: rejectUnknownQuery ya rechazó city no-texto (repetido/anidado);
+    // esta rama queda como defensa y para el narrowing de TS.
+    /* istanbul ignore if */
     if (typeof cityRaw !== 'string') {
       errors.push({ field: 'city', message: CITY_QUERY_ERROR });
     } else {
@@ -432,12 +454,23 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
  *   days: entero decimal sin signo 1..14; por defecto 7.
  * Un param repetido llega como array → 400. `now` es inyectable para tests.
  */
+export const OCCUPANCY_QUERY_PARAMS: readonly string[] = ['from', 'days'];
+
 export function validateOccupancyQuery(query: unknown, now: Date = new Date()): ValidationResult<OccupancyQuery> {
   const record = asRecord(query);
+  // SCRUM-92: primero la forma (params desconocidos, repetidos o anidados);
+  // si falla, se responde solo con esos errores, sin validar valores.
+  const shapeErrors = rejectUnknownQuery(record, OCCUPANCY_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
   const errors: FieldError[] = [];
 
   let from: CalendarDate | null = santiagoCalendarDateOf(now);
   if (record.from !== undefined) {
+    // SCRUM-92: rejectUnknownQuery ya rechazó from no-texto (repetido/anidado);
+    // el ternario queda como defensa y para el narrowing de TS.
+    /* istanbul ignore next */
     from = typeof record.from === 'string' ? parseCalendarDate(record.from) : null;
     if (from === null) {
       errors.push({ field: 'from', message: OCCUPANCY_FROM_ERROR });
