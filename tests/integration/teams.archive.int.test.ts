@@ -122,7 +122,12 @@ describeIntegration('Archivar equipo con partidos (SCRUM-43, Postgres real)', ()
     const pastConfirmed = await insertMatch(world, { status: 'confirmado', startAt: PAST_START });
     const rejected = await insertMatch(world, { status: 'rechazado' });
     const cancelled = await insertMatch(world, { status: 'cancelado' });
-    const receivedPastConfirmed = await seedThirdTeamProposalTo(world.proposerTeamId, 'confirmado', PAST_START);
+    // SCRUM-18: otro bloque (2 h antes) para no chocar con pastConfirmed en la misma cancha.
+    const receivedPastConfirmed = await seedThirdTeamProposalTo(
+      world.proposerTeamId,
+      'confirmado',
+      new Date(PAST_START.getTime() - 2 * 3600_000),
+    );
 
     const res = await archive(world.proposerTeamId, world.proposer);
 

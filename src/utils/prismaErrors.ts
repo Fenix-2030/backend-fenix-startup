@@ -13,6 +13,10 @@ import { ApiError } from './httpError';
  *   `$queryRaw` → KnownRequestError `P2010` con `meta.code === '55P03'`;
  *   consultas del ORM → UnknownRequestError cuyo message incluye
  *   `code: "55P03"`.
+ * - SCRUM-18: violación de la exclusion constraint `matches_venue_no_overlap`
+ *   (`23P01`, dos partidos confirmados solapados en la misma cancha) → 409
+ *   con `VENUE_SLOT_TAKEN_MESSAGE`. Hoy solo `accept` puede provocarla; se
+ *   mapea acá para que NINGUNA ruta la convierta en un 500.
  */
 export const SERVICE_BUSY_MESSAGE = 'Servicio ocupado, intenta de nuevo en unos segundos';
 
@@ -41,10 +45,44 @@ function prismaErrorCode(err: unknown): unknown {
   return typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
 }
 
+/** SCRUM-18: 409 de `accept` cuando la cancha ya está tomada en ese horario (contrato de la tarjeta). */
+export const VENUE_SLOT_TAKEN_MESSAGE = 'Ese horario ya lo tomó otro partido en esta cancha';
+
 /** Devuelve el ApiError equivalente o `null` si el error no tiene mapeo. */
 export function mapPrismaError(err: unknown): ApiError | null {
+  if (isVenueOverlapError(err)) {
+    return new ApiError(409, VENUE_SLOT_TAKEN_MESSAGE);
+  }
   if (prismaErrorCode(err) === PRISMA_TRANSACTION_ERROR_CODE || isLockTimeout(err)) {
     return new ApiError(503, SERVICE_BUSY_MESSAGE);
   }
   return null;
+}
+
+/** Nombre de la exclusion constraint de reservas (migración 20261103230000_matches_venue_no_overlap). */
+export const VENUE_OVERLAP_CONSTRAINT = 'matches_venue_no_overlap';
+
+/** SQLSTATE de Postgres "exclusion_violation". */
+export const PG_EXCLUSION_VIOLATION = '23P01';
+
+/**
+ * SCRUM-18: ¿el error es la violación de `matches_venue_no_overlap`? Regla
+ * dual del spike (02-11), fijada por tests de integración contra Postgres real
+ * (tests/integration/reservasExclusion.int.test.ts, AC-07):
+ * - Prisma 7 + adapter-pg: KnownRequestError `P2039` con
+ *   `meta.driverAdapterError.cause.originalCode === '23P01'` (hoy la única
+ *   exclusion constraint del esquema es esta).
+ * - Prisma 6 / respaldo: el nombre de la constraint en `message`.
+ * Si un upgrade de Prisma cambia la forma, el test de integración se rompe
+ * en vez de dejar pasar un 500.
+ */
+export function isVenueOverlapError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  const meta = (err as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  return (
+    meta?.driverAdapterError?.cause?.originalCode === PG_EXCLUSION_VIOLATION ||
+    err.message.includes(VENUE_OVERLAP_CONSTRAINT)
+  );
 }

@@ -113,6 +113,12 @@ model Match {
   @@index([startAt])
   // SCRUM-24: ocupación de cancha y aviso de horario ocupado (venueId + rango de startAt).
   @@index([venueId, startAt])
+  // SCRUM-18: Prisma no modela EXCLUDE. La migración 20261103230000_matches_venue_no_overlap
+  // crea la exclusion constraint "matches_venue_no_overlap" (btree_gist):
+  //   EXCLUDE USING gist ("venueId" WITH =, tsrange("startAt", "endAt", '[)') WITH &&)
+  //   WHERE (status = 'confirmado')
+  // → la BASE garantiza que no haya dos confirmados solapados en la misma cancha
+  // (bloques contiguos sí). La violación (23P01) se traduce a 409 en src/utils/prismaErrors.ts.
   @@map("matches")
 }
 

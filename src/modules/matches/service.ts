@@ -80,6 +80,12 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
  *   existente.startAt < nuevo.endAt AND existente.endAt > nuevo.startAt
  *   (bloques contiguos no se cruzan). Es aviso, no garantía: la exclusión
  *   real al aceptar va en SCRUM-18.
+ * - SCRUM-18 (R1, garantía): la exclusion constraint `matches_venue_no_overlap`
+ *   impide en la BASE dos confirmados solapados en la misma cancha. El accept
+ *   toma la cancha en el MISMO `updateMany` condicional de `respond()`; si
+ *   choca, Postgres aborta la transacción (rollback: el partido sigue
+ *   `propuesto`) y `mapPrismaError` responde 409 `VENUE_SLOT_TAKEN_MESSAGE`.
+ *   No hay "leer y chequear" del horario en Node.
  */
 export class MatchesService {
   /** Crea el partido y los 2 enlaces match_teams (con side) en UNA transacción. */
@@ -233,6 +239,11 @@ export class MatchesService {
    *      ESTA transición (un cancel concurrente espera y se aplica después).
    * Si no se escribió nada se relee para decidir: estado ≠ propuesto → 409 ·
    * equipo archivado → 409 · dejé de ser capitán → 403 · fecha pasada → 409.
+   * SCRUM-18: si el UPDATE a `confirmado` viola `matches_venue_no_overlap`
+   * (otro confirmado solapado en la cancha), el error sale de `$transaction`
+   * con rollback y el errorHandler lo traduce a 409 (src/utils/prismaErrors.ts).
+   * Como la constraint solo se evalúa si el UPDATE escribe, la autorización y
+   * la fecha (SCRUM-95) siempre se juzgan antes que el horario.
    */
   async respond(userId: string, matchId: string, decision: MatchDecision): Promise<MatchDetailView> {
     const { match, memberships } = await this.findParticipantMatch(userId, matchId);
