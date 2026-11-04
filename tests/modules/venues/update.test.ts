@@ -185,7 +185,7 @@ describe('PATCH /api/venues/:venueId (SCRUM-16, AC-05)', () => {
     spy.mockRestore();
   });
 
-  it('SCRUM-33: el detalle devuelto no carga datos de la cuenta del dueño más allá de id, email y nombre', async () => {
+  it('SCRUM-33: el detalle devuelto no carga datos de la cuenta del dueño más allá de id y nombre (SCRUM-94: sin email)', async () => {
     seedVenue();
     const spy = jest.spyOn(prisma.user, 'findUnique');
 
@@ -195,10 +195,10 @@ describe('PATCH /api/venues/:venueId (SCRUM-16, AC-05)', () => {
       .send({ name: 'Otro Nombre' });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.owner).toEqual({ id: owner.id, email: 'owner@fenix.app', nombre: 'Dueño Cancha' });
+    expect(res.body.data.owner).toEqual({ id: owner.id, nombre: 'Dueño Cancha' });
     expect(spy).toHaveBeenLastCalledWith({
       where: { id: owner.id },
-      select: { id: true, email: true, nombre: true },
+      select: { id: true, nombre: true },
     });
     spy.mockRestore();
   });

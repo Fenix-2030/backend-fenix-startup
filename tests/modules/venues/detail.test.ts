@@ -14,7 +14,7 @@ describe('GET /api/venues/:venueId (SCRUM-16, AC-04)', () => {
     stranger = await seedUser('otro@fenix.app', 'Otro Usuario');
   });
 
-  it('AC-04: detalle de cancha activa → 200 con owner {id,email,nombre} y shape exacto', async () => {
+  it('AC-04: detalle de cancha activa → 200 con owner {id,nombre} (SCRUM-94: sin email) y shape exacto', async () => {
     __seedVenue({
       id: 'venue-a',
       name: 'Cancha Los Robles',
@@ -47,7 +47,7 @@ describe('GET /api/venues/:venueId (SCRUM-16, AC-04)', () => {
       archived: false,
       createdAt: '2026-10-20T10:00:00.000Z',
       updatedAt: '2026-10-20T10:00:00.000Z',
-      owner: { id: owner.id, email: owner.email, nombre: owner.nombre },
+      owner: { id: owner.id, nombre: owner.nombre },
     });
   });
 
