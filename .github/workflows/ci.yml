@@ -28,6 +28,9 @@ jobs:
       DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci_sin_conexion
       JWT_SECRET: ci-solo-para-tests-no-es-un-secreto-real-0123456789
       TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+      # SCRUM-107: ruta (en el runner) de la CA de prueba que firmó el certificado TLS del
+      # Postgres de TEST_DATABASE_URL. Sin ella, la suite TLS se saltea con aviso.
+      TEST_TLS_CA_FILE: ${{ vars.TEST_TLS_CA_FILE }}
     steps:
       - uses: actions/checkout@v4
 
