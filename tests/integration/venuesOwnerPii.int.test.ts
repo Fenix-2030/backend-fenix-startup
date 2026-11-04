@@ -44,6 +44,7 @@ describeIntegration('Canchas sin email del dueño (SCRUM-94, Postgres real)', ()
 
   afterAll(async () => {
     await resetDatabase();
+    await prisma.$disconnect();
   });
 
   it('GET /api/venues/:id por un tercero → owner { id, nombre }, sin email ni hash', async () => {
