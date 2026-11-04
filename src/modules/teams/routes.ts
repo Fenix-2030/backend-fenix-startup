@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { parseIdParam } from '../../utils/validation';
 import { TeamsService } from './service';
 import {
   validateAddMember,
@@ -33,10 +34,7 @@ function authenticatedUserId(req: Request): string {
 }
 
 function parseTeamId(raw: string): string {
-  if (!TEAM_ID_PATTERN.test(raw)) {
-    throw new ApiError(400, INVALID_TEAM_ID_MESSAGE);
-  }
-  return raw;
+  return parseIdParam(raw, TEAM_ID_PATTERN, INVALID_TEAM_ID_MESSAGE);
 }
 
 /**
