@@ -11,6 +11,8 @@ import { SPORTS, type Sport } from '../teams/validation';
  *   side:   'proponente' | 'rival'             (null solo en partidos legados)
  * Fechas: ISO 8601 (el FE envía ISO UTC); `endAt > startAt` y `startAt` en el
  * futuro se validan acá (sin CHECK a nivel DB, Prisma no lo soporta).
+ * SCRUM-24 (R3): inicio :00/:30 y duración de 60, 90 o 120 min; los errores
+ * de bloque se acumulan en errors[] con los demás.
  */
 export type MatchStatus = 'propuesto' | 'confirmado' | 'rechazado' | 'cancelado';
 
@@ -70,6 +72,11 @@ export const SAME_TEAM_ERROR = 'El equipo rival debe ser distinto del equipo pro
 export const TEAM_IDS_REMOVED_ERROR = 'teamIds ya no se acepta: usa proposerTeamId y rivalTeamId';
 export const START_AT_ERROR = 'startAt debe ser una fecha ISO 8601 en el futuro';
 export const END_AT_ERROR = 'endAt debe ser una fecha ISO 8601 posterior a startAt';
+/** SCRUM-24 (R3): bloques horarios. */
+export const BLOCK_START_ERROR = 'El partido debe empezar en punto o y media (por ejemplo 19:00 o 19:30)';
+export const BLOCK_DURATION_ERROR = 'La duración debe ser de 60, 90 o 120 minutos';
+/** Duraciones admitidas en minutos (SCRUM-24, R3). */
+export const BLOCK_DURATIONS_MINUTES: readonly number[] = [60, 90, 120];
 export const STATUS_QUERY_ERROR =
   'El status debe ser "propuesto", "confirmado", "rechazado" o "cancelado"';
 export const SCOPE_QUERY_ERROR = 'El scope debe ser "all", "received" o "sent"';
@@ -107,6 +114,20 @@ function validateIsoDate(raw: unknown): Date | null {
 }
 
 /**
+ * SCRUM-24 (R3): inicio en punto o y media, sin segundos ni milisegundos. Se
+ * evalúa sobre el instante UTC: America/Santiago usa offsets de horas enteras
+ * (−03/−04), así que :00/:30 en UTC es :00/:30 en hora de Chile.
+ */
+function isBlockStart(startAt: Date): boolean {
+  const minutes = startAt.getUTCMinutes();
+  return (minutes === 0 || minutes === 30) && startAt.getUTCSeconds() === 0 && startAt.getUTCMilliseconds() === 0;
+}
+
+function isBlockDuration(startAt: Date, endAt: Date): boolean {
+  return BLOCK_DURATIONS_MINUTES.some((minutes) => endAt.getTime() - startAt.getTime() === minutes * 60_000);
+}
+
+/**
  * Valida el body de POST /matches (SCRUM-39). `teamIds` (contrato SCRUM-17)
  * fue reemplazado por `proposerTeamId` + `rivalTeamId`: si llega → 400.
  * `now` es inyectable para tests deterministas (regla dependiente del reloj).
@@ -137,9 +158,15 @@ export function validateCreateMatch(
   const endAt = validateIsoDate(record.endAt);
   if (startAt === null || startAt.getTime() <= now.getTime()) {
     errors.push({ field: 'startAt', message: START_AT_ERROR });
+  } else if (!isBlockStart(startAt)) {
+    // SCRUM-24: el error de bloque solo si la fecha ya es válida y futura.
+    errors.push({ field: 'startAt', message: BLOCK_START_ERROR });
   }
   if (endAt === null || (startAt !== null && endAt.getTime() <= startAt.getTime())) {
     errors.push({ field: 'endAt', message: END_AT_ERROR });
+  } else if (startAt !== null && !isBlockDuration(startAt, endAt)) {
+    // SCRUM-24: la duración solo con ambas fechas válidas y endAt > startAt.
+    errors.push({ field: 'endAt', message: BLOCK_DURATION_ERROR });
   }
 
   if (

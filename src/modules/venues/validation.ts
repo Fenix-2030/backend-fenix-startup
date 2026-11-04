@@ -1,6 +1,7 @@
 import type { FieldError } from '../../utils/httpError';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
+import { parseCalendarDate, santiagoCalendarDateOf, type CalendarDate } from '../../utils/santiagoDate';
 
 /**
  * Validación de inputs del módulo de canchas (SCRUM-16). Los tokens de
@@ -39,6 +40,12 @@ export interface UpdateVenueInput {
   comunaId?: string;
 }
 
+/** SCRUM-24: query de GET /venues/:venueId/occupancy. `from` = fecha calendario en Chile. */
+export interface OccupancyQuery {
+  from: CalendarDate;
+  days: number;
+}
+
 export interface ListVenuesQuery {
   city: string | null;
   sport: Sport | null;
@@ -57,6 +64,8 @@ const ADDRESS_MAX_LENGTH = 200;
 const CITY_MAX_LENGTH = 100;
 const PHOTOS_MAX_COUNT = 5;
 const PHOTO_URL_MAX_LENGTH = 2048;
+const OCCUPANCY_DAYS_DEFAULT = 7;
+const OCCUPANCY_DAYS_MAX = 14;
 const LIMIT_DEFAULT = 20;
 const LIMIT_MAX = 50;
 
@@ -79,6 +88,8 @@ export const CITY_QUERY_LENGTH_ERROR = `city admite hasta ${CITY_MAX_LENGTH} car
 export const COMUNA_ID_FIELD = 'comunaId';
 export const COMUNA_REQUIRED_ERROR = 'Elige la comuna de la cancha';
 export const FOR_TEAM_ID_QUERY_ERROR = 'forTeamId debe ser un id de equipo válido';
+export const OCCUPANCY_FROM_ERROR = 'from debe ser una fecha válida con formato AAAA-MM-DD';
+export const OCCUPANCY_DAYS_ERROR = `days debe ser un entero entre 1 y ${OCCUPANCY_DAYS_MAX}`;
 
 /** Mensajes de envelope (los usan rutas y servicio). */
 export const VENUE_INVALID_MESSAGE = 'Datos de cancha inválidos';
@@ -412,4 +423,38 @@ export function validateListVenuesQuery(query: Record<string, unknown>): Validat
     return { errors, value: null };
   }
   return { errors: [], value: { city, sport, comunaId, forTeamId, includeArchived, limit, offset } };
+}
+
+/**
+ * SCRUM-24: query de GET /venues/:venueId/occupancy.
+ *   from: `AAAA-MM-DD` con fecha real (sin rollover); por defecto, hoy en
+ *         America/Santiago (no en UTC).
+ *   days: entero decimal sin signo 1..14; por defecto 7.
+ * Un param repetido llega como array → 400. `now` es inyectable para tests.
+ */
+export function validateOccupancyQuery(query: unknown, now: Date = new Date()): ValidationResult<OccupancyQuery> {
+  const record = asRecord(query);
+  const errors: FieldError[] = [];
+
+  let from: CalendarDate | null = santiagoCalendarDateOf(now);
+  if (record.from !== undefined) {
+    from = typeof record.from === 'string' ? parseCalendarDate(record.from) : null;
+    if (from === null) {
+      errors.push({ field: 'from', message: OCCUPANCY_FROM_ERROR });
+    }
+  }
+
+  let days: number | null = OCCUPANCY_DAYS_DEFAULT;
+  if (record.days !== undefined) {
+    const parsed = parseInteger(record.days);
+    days = parsed !== null && parsed >= 1 && parsed <= OCCUPANCY_DAYS_MAX ? parsed : null;
+    if (days === null) {
+      errors.push({ field: 'days', message: OCCUPANCY_DAYS_ERROR });
+    }
+  }
+
+  if (errors.length > 0 || from === null || days === null) {
+    return { errors, value: null };
+  }
+  return { errors: [], value: { from, days } };
 }

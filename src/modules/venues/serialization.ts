@@ -125,3 +125,33 @@ export function toVenueDetail(venue: VenueWithComunaRow, owner: VenueOwnerRow | 
     owner: { id: owner.id, email: owner.email, nombre: owner.nombre },
   };
 }
+
+/**
+ * SCRUM-24: ocupación de una cancha. Sin PII: cada bloque expone SOLO
+ * `startAt`/`endAt` (ISO UTC); nunca ids de partido, equipos ni usuarios.
+ */
+export interface OccupancyBlockView {
+  startAt: string;
+  endAt: string;
+}
+
+export interface VenueOccupancyView {
+  venueId: string;
+  from: string;
+  days: number;
+  blocks: OccupancyBlockView[];
+}
+
+export function toVenueOccupancy(
+  venueId: string,
+  from: string,
+  days: number,
+  rows: readonly { startAt: Date; endAt: Date }[],
+): VenueOccupancyView {
+  return {
+    venueId,
+    from,
+    days,
+    blocks: rows.map((row) => ({ startAt: row.startAt.toISOString(), endAt: row.endAt.toISOString() })),
+  };
+}
