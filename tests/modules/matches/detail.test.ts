@@ -44,7 +44,21 @@ describe('GET /api/matches/:matchId (SCRUM-17 AC-04 + viewer SCRUM-39 AC-19)', (
     expect(res.body.status).toBe('success');
     const match = res.body.data;
     expect(Object.keys(match).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
+      [
+        'cancellation',
+        'createdAt',
+        'endAt',
+        'id',
+        'owner',
+        'ownerId',
+        'sport',
+        'startAt',
+        'status',
+        'teams',
+        'updatedAt',
+        'venue',
+        'viewer',
+      ].sort(),
     );
     expect(match.teams.map((t: { side: string }) => t.side)).toEqual(['proponente', 'rival']);
   });

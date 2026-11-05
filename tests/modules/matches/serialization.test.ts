@@ -83,7 +83,21 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     const detail = toMatchDetail(BASE_ROW, row, VIEWER);
 
     expect(Object.keys(detail).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
+      [
+        'cancellation',
+        'createdAt',
+        'endAt',
+        'id',
+        'owner',
+        'ownerId',
+        'sport',
+        'startAt',
+        'status',
+        'teams',
+        'updatedAt',
+        'venue',
+        'viewer',
+      ].sort(),
     );
     expect(detail.owner).toEqual({ id: 'user-owner', name: 'Capitán' });
     expect(Object.keys(detail.owner).sort()).toEqual(['id', 'name']);
@@ -171,9 +185,9 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
       expect(viewer).toMatchObject({ canAccept: expected, canReject: expected });
     });
 
-    it('fecha pasada no altera canCancel (la regla del cancel es de SCRUM-19)', () => {
+    it('SCRUM-19: desde la hora de inicio el owner ya no puede cancelar (canCancel=false)', () => {
       const now = new Date(BASE_ROW.startAt.getTime() + 1);
-      expect(toMatchViewer(BASE_ROW, 'user-owner', [], now).canCancel).toBe(true);
+      expect(toMatchViewer(BASE_ROW, 'user-owner', [], now).canCancel).toBe(false);
     });
 
     it('isMatchResponseExpired: true desde startAt inclusive', () => {

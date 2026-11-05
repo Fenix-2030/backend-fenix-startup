@@ -5,9 +5,13 @@ import { clock } from '../../utils/clock';
 import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import {
+  canCancelMatch,
+  cancelActorOf,
   findTeamBySide,
+  isLateCancellation,
   isMatchResponseExpired,
   isRivalCaptain,
+  type CancelActor,
   toMatchDetail,
   toMatchSummary,
   toMatchViewer,
@@ -16,10 +20,9 @@ import {
   type MatchSummaryView,
   type ViewerMembershipRow,
 } from './serialization';
-import { CANCELLABLE_STATUSES, type CreateMatchInput, type ListMatchesQuery, type MatchStatus } from './validation';
+import type { CreateMatchInput, ListMatchesQuery, MatchStatus } from './validation';
 
 export const MATCH_NOT_FOUND_MESSAGE = 'Partido no encontrado';
-export const NOT_OWNER_MESSAGE = 'Solo el dueño del partido puede realizar esta acción';
 export const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
 export const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
 export const NOT_PROPOSER_CAPTAIN_MESSAGE = 'Solo el capitán puede proponer partidos';
@@ -29,6 +32,10 @@ export const MATCH_DATE_PASSED_MESSAGE = 'El partido ya no se puede responder po
 export const LEGACY_MATCH_MESSAGE = 'El partido no tiene un equipo rival asignado';
 export const ARCHIVED_TEAM_MESSAGE = 'Uno de los equipos está archivado';
 export const NOT_CANCELLABLE_MESSAGE = 'El partido no se puede cancelar en este estado';
+export const CAPTAINS_ONLY_CANCEL_MESSAGE = 'Solo los capitanes pueden cancelar el partido';
+export const RIVAL_CANNOT_CANCEL_PROPOSED_MESSAGE =
+  'Un partido propuesto lo cancela quien lo propuso; tú puedes rechazarlo';
+export const MATCH_STARTED_MESSAGE = 'El partido ya empezó y no se puede cancelar';
 export const SELF_PROPOSAL_MESSAGE = 'No puedes proponer un partido a un equipo que capitaneas';
 export const SLOT_TAKEN_MESSAGE = 'La cancha ya tiene un partido confirmado en ese horario';
 export const SPORT_MISMATCH_MESSAGE =
@@ -63,6 +70,9 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
  *     propuesto → confirmado   (accept, capitán del equipo side='rival')
  *     propuesto → rechazado    (reject, capitán del equipo side='rival')
  *     propuesto|confirmado → cancelado (DELETE, owner; idempotente)
+ *     confirmado → cancelado   (DELETE, capitán del rival; SCRUM-19)
+ *   SCRUM-19: nadie cancela desde la hora de inicio; el cancel deja registro
+ *   (cancelledAt, cancelledById, lateCancellation).
  *   Terminales: rechazado, cancelado. No hay edición (PATCH eliminado).
  * - El rival se identifica SIEMPRE por `side` persistido, nunca deduciéndolo
  *   de la capitanía actual (evita escalada de authz).
@@ -325,29 +335,104 @@ export class MatchesService {
   }
 
   /**
-   * CANCELACIÓN SOFT e idempotente (solo owner): transición atómica desde
-   * `propuesto|confirmado`. Si no actualizó nada se relee el estado:
-   * `cancelado` → OK (idempotente, 204) · `rechazado` → 409.
+   * CANCELACIÓN SOFT e idempotente (SCRUM-19, match-path). Quién y cuándo:
+   *   owner                    → propuesto | confirmado
+   *   capitán actual del rival → confirmado (un propuesto lo rechaza)
+   *   nadie desde la hora de inicio (`now ≥ startAt` → 409).
+   * Orden de chequeos: 404 (no participo) → 403 (ni owner ni capitán del
+   * rival) → `cancelado` → 204 SIN escribir (idempotente, aun después del
+   * inicio, sin pisar el registro) → 403 rival sobre propuesto → 409
+   * rechazado → 409 ya empezó → escritura.
+   * Escritura en UNA interactive transaction, sin leer-chequear-escribir:
+   *   - capitán del rival: lock de su membresía de capitán (UPDATE no-op, como
+   *     accept/reject) y la capitanía se re-chequea dentro del `updateMany`;
+   *   - `now` se toma DESPUÉS de los locks y va en el `where` (`startAt > now`);
+   *   - un `updateMany` por estado de origen, primero `propuesto` (solo owner)
+   *     y después `confirmado`. Así `lateCancellation` se calcula para el estado
+   *     que la sentencia efectivamente cambió: si un accept concurrente
+   *     confirma el partido entre medio, el UPDATE de `propuesto` no escribe y
+   *     el de `confirmado` lo cancela con el flag correcto (los estados solo
+   *     avanzan propuesto → confirmado → cancelado, nunca vuelven).
+   *   `startAt` es inmutable (SCRUM-39 quitó el PATCH): usar el leído es seguro.
+   * El horario se libera solo: `matches_venue_no_overlap` (SCRUM-18) aplica
+   * únicamente a `status = 'confirmado'`.
+   * `count === 0` → relectura para elegir la respuesta (explainCancelFailure).
    */
   async cancel(userId: string, matchId: string): Promise<void> {
-    const { match } = await this.findParticipantMatch(userId, matchId);
-    if (match.ownerId !== userId) {
-      throw new ApiError(403, NOT_OWNER_MESSAGE);
+    const { match, memberships } = await this.findParticipantMatch(userId, matchId);
+    const actor = cancelActorOf(match, userId, memberships);
+    if (actor === null) {
+      throw new ApiError(403, CAPTAINS_ONLY_CANCEL_MESSAGE);
     }
-    const { count } = await prisma.match.updateMany({
-      where: { id: matchId, status: { in: [...CANCELLABLE_STATUSES] } },
-      data: { status: 'cancelado' },
-    });
-    if (count > 0) {
+    if (match.status === 'cancelado') {
       return;
     }
-    const current = await prisma.match.findUnique({ where: { id: matchId }, select: { status: true } });
+    const blocked = cancelBlockedReason(match, actor, clock.now());
+    if (blocked) {
+      throw blocked;
+    }
+
+    let writeNow = clock.now();
+    const written = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const actorWhere: Prisma.MatchWhereInput = { ownerId: userId };
+      if (actor === 'rivalCaptain') {
+        const rival = findTeamBySide(match, 'rival');
+        if (!rival || !(await lockCaptainMembership(tx, rival.teamId, userId))) {
+          return false;
+        }
+        actorWhere.ownerId = { not: userId };
+        actorWhere.teams = { some: { side: 'rival', team: { members: { some: { userId, role: 'capitan' } } } } };
+      }
+      // El instante se toma DESPUÉS de los locks y va en el MISMO UPDATE.
+      writeNow = clock.now();
+      const fromStatuses: MatchStatus[] = actor === 'owner' ? ['propuesto', 'confirmado'] : ['confirmado'];
+      for (const fromStatus of fromStatuses) {
+        const { count } = await tx.match.updateMany({
+          where: { id: matchId, status: fromStatus, ...notStartedWhere(writeNow), ...actorWhere },
+          data: {
+            status: 'cancelado',
+            cancelledAt: writeNow,
+            cancelledById: userId,
+            lateCancellation: isLateCancellation(fromStatus, match.startAt, writeNow),
+          },
+        });
+        if (count > 0) {
+          return true;
+        }
+      }
+      return false;
+    }, TX_OPTIONS);
+    if (written) {
+      return;
+    }
+    const failure = await this.explainCancelFailure(userId, matchId, writeNow);
+    if (failure) {
+      throw failure;
+    }
+  }
+
+  /**
+   * Relee el partido tras un cancel que no escribió. `null` = ya está
+   * cancelado (otro llegó primero) → 204 idempotente, sin pisar su registro.
+   * `writeNow` es el instante que usó la escritura condicional.
+   */
+  private async explainCancelFailure(userId: string, matchId: string, writeNow: Date): Promise<ApiError | null> {
+    const current = await prisma.match.findUnique({ where: { id: matchId }, include: MATCH_INCLUDE });
     if (!current) {
-      throw new ApiError(404, MATCH_NOT_FOUND_MESSAGE);
+      return new ApiError(404, MATCH_NOT_FOUND_MESSAGE);
     }
-    if (current.status !== 'cancelado') {
-      throw new ApiError(409, NOT_CANCELLABLE_MESSAGE);
+    if (current.status === 'cancelado') {
+      return null;
     }
+    const memberships = await this.membershipsIn(userId, current.teams.map((t) => t.teamId));
+    const actor = cancelActorOf(current, userId, memberships);
+    if (actor === null) {
+      return new ApiError(403, CAPTAINS_ONLY_CANCEL_MESSAGE);
+    }
+    const reason = cancelBlockedReason(current, actor, writeNow);
+    // Ninguna condición explica el count=0 al releer: fail-closed.
+    return reason ?? new ApiError(409, NOT_CANCELLABLE_MESSAGE);
   }
 
   /**
@@ -396,6 +481,24 @@ async function lockCaptainMembership(tx: Db, teamId: string, userId: string): Pr
     data: { role: 'capitan' },
   });
   return count === 1;
+}
+
+/**
+ * SCRUM-19: por qué no se puede cancelar un partido NO cancelado, en el orden
+ * del contrato: 403 rival sobre propuesto → 409 estado → 409 ya empezó.
+ * `null` ⇔ `canCancelMatch` (la regla de `viewer.canCancel`) es true.
+ */
+function cancelBlockedReason(match: MatchRow, actor: CancelActor, now: Date): ApiError | null {
+  if (actor === 'rivalCaptain' && match.status === 'propuesto') {
+    return new ApiError(403, RIVAL_CANNOT_CANCEL_PROPOSED_MESSAGE);
+  }
+  if (match.status !== 'propuesto' && match.status !== 'confirmado') {
+    return new ApiError(409, NOT_CANCELLABLE_MESSAGE);
+  }
+  if (isMatchResponseExpired(match.startAt, now)) {
+    return new ApiError(409, MATCH_STARTED_MESSAGE);
+  }
+  return canCancelMatch(match, actor, now) ? null : new ApiError(409, NOT_CANCELLABLE_MESSAGE);
 }
 
 /**
