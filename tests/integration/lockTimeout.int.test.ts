@@ -12,10 +12,12 @@ import {
   statusOf,
   type IntWorld,
 } from './helpers/db';
+import { clock } from '../../src/utils/clock';
 
 /**
  * SCRUM-99 (match-path): con Prisma 7 + adapter-pg un lock timeout de Postgres
- * (55P03) llega como `P2039` y debe responder 503 SERVICE_BUSY, no 500.
+ * (55P03) llega como `P2039` (consultas del ORM) o `P2010` ($queryRaw /
+ * $executeRaw, rechazo QA 10411) y debe responder 503 SERVICE_BUSY, no 500.
  * Todo contra Postgres real: el lock lo retiene OTRA conexión y la que espera
  * tiene un `lock_timeout` corto.
  *
@@ -42,10 +44,10 @@ async function captureError(fn: () => Promise<unknown>): Promise<unknown> {
 }
 
 /**
- * Abre una transacción en OTRA conexión que toma `FOR UPDATE` sobre el
- * partido y la mantiene hasta `release()`.
+ * Abre una transacción en OTRA conexión que toma `FOR UPDATE` sobre la fila
+ * (`matches` o `Team`) y la mantiene hasta `release()`.
  */
-async function holdMatchLock(matchId: string): Promise<{ release: () => Promise<void> }> {
+async function holdRowLock(table: 'matches' | 'Team', id: string): Promise<{ release: () => Promise<void> }> {
   let locked!: () => void;
   const lockTaken = new Promise<void>((resolve) => {
     locked = resolve;
@@ -56,7 +58,7 @@ async function holdMatchLock(matchId: string): Promise<{ release: () => Promise<
   });
   const holder = prisma.$transaction(
     async (tx: Tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "matches" WHERE "id" = ${matchId} FOR UPDATE`;
+      await tx.$queryRawUnsafe(`SELECT "id" FROM "${table}" WHERE "id" = $1 FOR UPDATE`, id);
       locked();
       await released;
     },
@@ -70,6 +72,9 @@ async function holdMatchLock(matchId: string): Promise<{ release: () => Promise<
     },
   };
 }
+
+const holdMatchLock = (matchId: string) => holdRowLock('matches', matchId);
+const holdTeamLock = (teamId: string) => holdRowLock('Team', teamId);
 
 describeIntegration('Lock timeout 55P03 con Prisma 7 → 503 (SCRUM-99, Postgres real)', () => {
   const app = createIntegrationApp();
@@ -162,5 +167,114 @@ describeIntegration('Lock timeout 55P03 con Prisma 7 → 503 (SCRUM-99, Postgres
       }),
     );
     expect(mapPrismaError(bad)?.status).not.toBe(503);
+  });
+  /**
+   * Rechazo de QA (comentario 10411): un lock timeout en `$queryRaw` /
+   * `$executeRaw` (lockTeamsShared, lockTeamForUpdate) llega como `P2010` con
+   * el SQLSTATE en `meta.driverAdapterError` y SIN `meta.code`.
+   */
+  it('lock timeout real en $queryRaw → forma P2010 + originalCode 55P03 (sin meta.code) y mapPrismaError da 503', async () => {
+    const lock = await holdTeamLock(world.proposerTeamId);
+    let err: unknown;
+    try {
+      err = await captureError(() =>
+        prisma.$transaction(async (tx: Tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '100ms'`);
+          await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${world.proposerTeamId} FOR SHARE`;
+        }),
+      );
+    } finally {
+      await lock.release();
+    }
+
+    const shape = err as {
+      code?: string;
+      meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: string } } };
+    };
+    expect(shape.code).toBe('P2010');
+    expect(shape.meta?.code).toBeUndefined();
+    expect(shape.meta?.driverAdapterError?.cause?.originalCode).toBe('55P03');
+
+    const mapped = mapPrismaError(err);
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.message).toBe(SERVICE_BUSY_MESSAGE);
+  });
+
+  it('POST /api/matches con la fila del equipo proponente retenida → 503 SERVICE_BUSY, sin partido creado, y el reintento crea (201)', async () => {
+    jest.spyOn(clock, 'now').mockReturnValue(new Date('2030-06-01T12:00:00.000Z'));
+    const body = {
+      sport: 'futbol',
+      venueId: world.venueId,
+      startAt: '2031-02-01T18:00:00.000Z',
+      endAt: '2031-02-01T19:00:00.000Z',
+      proposerTeamId: world.proposerTeamId,
+      rivalTeamId: world.rivalTeamId,
+    };
+    const countBefore = await prisma.match.count();
+    const lock = await holdTeamLock(world.proposerTeamId);
+    let res: request.Response;
+    try {
+      res = await request(app).post('/api/matches').set('Authorization', bearerFor(world.proposer)).send(body);
+    } finally {
+      await lock.release();
+    }
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+    expect(await prisma.match.count()).toBe(countBefore);
+
+    const retry = await request(app).post('/api/matches').set('Authorization', bearerFor(world.proposer)).send(body);
+    expect(retry.status).toBe(201);
+    expect(await prisma.match.count()).toBe(countBefore + 1);
+    jest.restoreAllMocks();
+  });
+
+  it('POST /accept con la fila del equipo rival retenida → 503 SERVICE_BUSY, el partido sigue propuesto, y el reintento confirma', async () => {
+    const matchId = await insertMatch(world);
+    const before = await prisma.match.findUnique({ where: { id: matchId }, select: { updatedAt: true } });
+    const lock = await holdTeamLock(world.rivalTeamId);
+    let res: request.Response;
+    try {
+      res = await request(app)
+        .post(`/api/matches/${matchId}/accept`)
+        .set('Authorization', bearerFor(world.rivalCaptain));
+    } finally {
+      await lock.release();
+    }
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+    const after = await prisma.match.findUnique({ where: { id: matchId }, select: { status: true, updatedAt: true } });
+    expect(after?.status).toBe('propuesto');
+    expect(after?.updatedAt).toEqual(before?.updatedAt);
+
+    const retry = await request(app)
+      .post(`/api/matches/${matchId}/accept`)
+      .set('Authorization', bearerFor(world.rivalCaptain));
+    expect(retry.status).toBe(200);
+    expect(await statusOf(matchId)).toBe('confirmado');
+  });
+
+  it('DELETE /api/teams/:teamId (archivar) con la fila del equipo retenida → 503 SERVICE_BUSY, sin cambios, y el reintento archiva (204)', async () => {
+    const team = await prisma.team.create({ data: { name: 'Lock', sport: 'futbol' } });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: world.outsider.id, role: 'capitan' } });
+    const pending = await insertMatch(world, { rivalTeamId: team.id });
+
+    const lock = await holdTeamLock(team.id);
+    let res: request.Response;
+    try {
+      res = await request(app).delete(`/api/teams/${team.id}`).set('Authorization', bearerFor(world.outsider));
+    } finally {
+      await lock.release();
+    }
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+    const afterFail = await prisma.team.findUnique({ where: { id: team.id }, select: { archived: true } });
+    expect(afterFail?.archived).toBe(false);
+    expect(await statusOf(pending)).toBe('propuesto');
+
+    const retry = await request(app).delete(`/api/teams/${team.id}`).set('Authorization', bearerFor(world.outsider));
+    expect(retry.status).toBe(204);
+    const afterRetry = await prisma.team.findUnique({ where: { id: team.id }, select: { archived: true } });
+    expect(afterRetry?.archived).toBe(true);
+    expect(await statusOf(pending)).toBe('cancelado');
   });
 });

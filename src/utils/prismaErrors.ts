@@ -14,8 +14,10 @@ import { ApiError } from './httpError';
  *   consultas del ORM → UnknownRequestError cuyo message incluye
  *   `code: "55P03"`. SCRUM-99: con Prisma 7 + adapter-pg llega como
  *   KnownRequestError `P2039` con
- *   `meta.driverAdapterError.cause.originalCode === '55P03'` (forma fijada
- *   contra Postgres real en tests/integration/lockTimeout.int.test.ts).
+ *   `meta.driverAdapterError.cause.originalCode === '55P03'`, y en
+ *   `$queryRaw`/`$executeRaw` como `P2010` con ese mismo SQLSTATE y sin
+ *   `meta.code` (formas fijadas contra Postgres real en
+ *   tests/integration/lockTimeout.int.test.ts).
  * - SCRUM-18: violación de la exclusion constraint `matches_venue_no_overlap`
  *   (`23P01`, dos partidos confirmados solapados en la misma cancha) → 409
  *   con `VENUE_SLOT_TAKEN_MESSAGE`. Hoy solo `accept` puede provocarla; se
@@ -32,6 +34,9 @@ export const PG_LOCK_NOT_AVAILABLE = '55P03';
 /** Código de Prisma 7 para un error del driver adapter (el SQLSTATE viaja en `meta`). */
 export const PRISMA_DRIVER_ADAPTER_ERROR_CODE = 'P2039';
 
+/** Código de Prisma para "Raw query failed" (`$queryRaw` / `$executeRaw`). */
+export const PRISMA_RAW_QUERY_ERROR_CODE = 'P2010';
+
 /** SQLSTATE original de un error de Prisma 7 + adapter-pg, o `undefined`. */
 function driverAdapterSqlState(err: object): unknown {
   const meta = (err as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
@@ -43,11 +48,14 @@ function isLockTimeout(err: unknown): boolean {
     return false;
   }
   const { code, meta, message } = err as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
-  if (code === 'P2010' && meta?.code === PG_LOCK_NOT_AVAILABLE) {
+  if (code === PRISMA_RAW_QUERY_ERROR_CODE && meta?.code === PG_LOCK_NOT_AVAILABLE) {
     return true;
   }
-  // SCRUM-99: forma Prisma 7 (adapter-pg). Match por SQLSTATE, nunca por texto.
-  if (code === PRISMA_DRIVER_ADAPTER_ERROR_CODE && driverAdapterSqlState(err) === PG_LOCK_NOT_AVAILABLE) {
+  // SCRUM-99: formas Prisma 7 (adapter-pg): P2039 (ORM) y P2010 (raw). Match por SQLSTATE, nunca por texto.
+  if (
+    (code === PRISMA_DRIVER_ADAPTER_ERROR_CODE || code === PRISMA_RAW_QUERY_ERROR_CODE) &&
+    driverAdapterSqlState(err) === PG_LOCK_NOT_AVAILABLE
+  ) {
     return true;
   }
   return (
@@ -96,9 +104,8 @@ export function isVenueOverlapError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
   }
-  const meta = (err as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
   return (
-    meta?.driverAdapterError?.cause?.originalCode === PG_EXCLUSION_VIOLATION ||
+    driverAdapterSqlState(err) === PG_EXCLUSION_VIOLATION ||
     err.message.includes(VENUE_OVERLAP_CONSTRAINT)
   );
 }

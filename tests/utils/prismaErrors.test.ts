@@ -198,3 +198,53 @@ describe('mapPrismaError: lock timeout de Prisma 7 (SCRUM-99)', () => {
     expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
   });
 });
+
+/**
+ * SCRUM-99 (rechazo QA 10411): con Prisma 7 + adapter-pg un lock timeout en
+ * `$queryRaw`/`$executeRaw` llega como `P2010` con el SQLSTATE en
+ * `meta.driverAdapterError.cause.originalCode` y SIN `meta.code`. La forma real
+ * la fija tests/integration/lockTimeout.int.test.ts.
+ */
+describe('mapPrismaError: lock timeout de Prisma 7 en raw queries (P2010, SCRUM-99)', () => {
+  function rawError(originalCode: unknown): Error {
+    return Object.assign(new Error('Raw query failed. Code: `55P03`. Message: `canceling statement due to lock timeout`'), {
+      name: 'PrismaClientKnownRequestError',
+      code: 'P2010',
+      meta: {
+        driverAdapterError: {
+          name: 'DriverAdapterError',
+          cause: { originalCode, kind: 'postgres', code: originalCode, message: 'canceling statement due to lock timeout' },
+        },
+      },
+    });
+  }
+
+  it('P2010 + originalCode 55P03 (sin meta.code) → ApiError 503 con SERVICE_BUSY_MESSAGE', () => {
+    const mapped = mapPrismaError(rawError('55P03'));
+    expect(mapped).toBeInstanceOf(ApiError);
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.message).toBe(SERVICE_BUSY_MESSAGE);
+    expect(mapped?.errors).toBeUndefined();
+  });
+
+  it.each([
+    ['P2010 + 23505', rawError('23505')],
+    ['P2010 + 40P01 (deadlock)', rawError('40P01')],
+    ['P2010 + 22P02', rawError('22P02')],
+    ['P2010 + originalCode no string', rawError(55)],
+    ['P2010 sin meta', Object.assign(new Error('x'), { code: 'P2010' })],
+    ['P2010 con driverAdapterError sin cause', Object.assign(new Error('x'), { code: 'P2010', meta: { driverAdapterError: {} } })],
+    ['P2010 con el texto del lock timeout pero otro SQLSTATE', Object.assign(rawError('XX000'), { message: 'canceling statement due to lock timeout code: "55P03"' })],
+  ])('%s → sin mapeo a 503', (_label, err) => {
+    expect(mapPrismaError(err)?.status).not.toBe(503);
+  });
+
+  it('el errorHandler responde 503 con el envelope estándar, sin detalles del driver', async () => {
+    const app = express();
+    app.get('/busyRaw', (_req, _res, next) => next(rawError('55P03')));
+    app.use(errorHandler);
+    const res = await request(app).get('/busyRaw');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+  });
+});
