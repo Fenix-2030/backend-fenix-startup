@@ -626,7 +626,10 @@ function attachMatchIncludes(
   const out: StoredMatch & MatchIncludes = { ...match };
   if (include?.venue) {
     const venue = venuesById.get(match.venueId);
-    out.venue = venue ? venueOut(venue) : null;
+    // SCRUM-123: `venue: { include: { comuna: true } }` → reusa los includes de venue.
+    const venueInclude =
+      typeof include.venue === 'object' ? (include.venue as { include?: VenueIncludeArgs }).include : undefined;
+    out.venue = venue ? venueOut(venue, venueInclude) : null;
   }
   if (include?.teams) {
     out.teams = findMatchTeams(match.id).map((mt) => {

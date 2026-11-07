@@ -1,12 +1,13 @@
 import { clock } from '../../utils/clock';
 import { ApiError } from '../../utils/httpError';
+import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serialization';
 import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation';
 
 /**
  * Serialización REAL de partidos — shapes del wire-contract de SCRUM-17 con el
  * delta ADITIVO de SCRUM-39 (match-path):
  *   MatchTeamView:  { id, name, sport, logoUrl, side }   // side: 'proponente'|'rival'|null (null = legado)
- *   MatchVenueView: { id, name, address, city }
+ *   MatchVenueView: { id, name, address, city, comuna }  // comuna: ComunaView | null (SCRUM-123)
  *   MatchViewer:    { isOwner, myTeamSide, canAccept, canReject, canCancel }
  *   MatchSummary:   { id, sport, status, startAt, endAt, venue, teams, ownerId, createdAt, viewer }
  *   MatchDetail:    { id, sport, status, startAt, endAt, createdAt, updatedAt,
@@ -22,6 +23,9 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation'
  *   (sin el id de quien canceló); `canCancel` sale de `canCancelMatch`, la
  *   misma regla que aplica el servicio (owner en propuesto|confirmado, capitán
  *   actual del rival solo en confirmado, nunca desde la hora de inicio).
+ * SCRUM-123 (aditivo): `MatchVenueView.comuna` = `{ id, nombre }` de la comuna
+ *   de la cancha, o `null` si la cancha no tiene comuna (previa a SCRUM-47).
+ *   Se resuelve en el mismo include (`venue: { include: { comuna: true } }`).
  */
 export interface MatchTeamView {
   id: string;
@@ -36,6 +40,7 @@ export interface MatchVenueView {
   name: string;
   address: string;
   city: string;
+  comuna: ComunaView | null;
 }
 
 export interface MatchViewerView {
@@ -101,11 +106,14 @@ export interface MatchTeamDataRow {
   logoUrl: string | null;
 }
 
+/** Cancha con la comuna incluida (`venue: { include: { comuna: true } }`, SCRUM-123). */
 export interface MatchVenueRow {
   id: string;
   name: string;
   address: string;
   city: string;
+  comunaId: string | null;
+  comuna?: ComunaRow | null;
 }
 
 export interface MatchOwnerRow {
@@ -311,7 +319,22 @@ export function toMatchVenueView(venue: MatchVenueRow | null | undefined): Match
     // Con FK matches → venues un partido siempre tiene cancha; defensivo.
     throw new ApiError(500, 'Inconsistencia de datos: partido sin cancha');
   }
-  return { id: venue.id, name: venue.name, address: venue.address, city: venue.city };
+  return { id: venue.id, name: venue.name, address: venue.address, city: venue.city, comuna: matchVenueComuna(venue) };
+}
+
+/**
+ * SCRUM-123: comuna de la cancha del partido. Mismo criterio defensivo que
+ * venues/serialization: si hay `comunaId` pero no vino la relación (include
+ * olvidado o inconsistencia) → 500, nunca un `null` silencioso.
+ */
+function matchVenueComuna(venue: MatchVenueRow): ComunaView | null {
+  if (venue.comunaId === null) {
+    return null;
+  }
+  if (!venue.comuna) {
+    throw new ApiError(500, 'Inconsistencia de datos: cancha sin comuna');
+  }
+  return toComunaView(venue.comuna);
 }
 
 export function toMatchSummary(match: MatchRow, viewer: MatchViewerView): MatchSummaryView {

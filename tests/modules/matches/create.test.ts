@@ -65,6 +65,8 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
       name: 'Cancha Central',
       address: 'Av. Siempre Viva 742',
       city: 'Córdoba',
+      // SCRUM-123: cancha sin comuna → null (campo aditivo).
+      comuna: null,
     });
     expect(match.teams).toEqual([
       { id: scenario.proposerTeamId, name: 'Los Pumas', sport: 'futbol', logoUrl: null, side: 'proponente' },

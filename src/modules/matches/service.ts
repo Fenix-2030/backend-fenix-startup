@@ -53,8 +53,11 @@ const DECISION_TARGET_STATUS: Record<MatchDecision, MatchStatus> = {
 /** Cliente de lectura/escritura: el singleton o el `tx` de una interactive transaction. */
 type Db = Prisma.TransactionClient;
 
-/** Include estándar de lectura: cancha + enlaces match_teams con su equipo. */
-const MATCH_INCLUDE = { venue: true, teams: { include: { team: true } } } as const;
+/**
+ * Include estándar de lectura: cancha (con su comuna, SCRUM-123) + enlaces
+ * match_teams con su equipo. La comuna sale en el mismo include: sin N+1.
+ */
+const MATCH_INCLUDE = { venue: { include: { comuna: true } }, teams: { include: { team: true } } } as const;
 
 /** Orden total y estable del listado (desempate por id para paginar sin saltos). */
 const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'asc' }, { id: 'asc' }];

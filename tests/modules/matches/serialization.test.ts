@@ -34,7 +34,7 @@ const BASE_ROW: MatchRow = {
   ownerId: 'user-owner',
   createdAt: new Date('2030-01-01T12:00:00.000Z'),
   updatedAt: new Date('2030-01-02T12:00:00.000Z'),
-  venue: { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba' },
+  venue: { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba', comunaId: null },
   // Rival primero a propósito: la serialización ordena proponente → rival.
   teams: [
     { matchId: 'match-1', teamId: 'team-b', side: 'rival', team: TEAM_B },
@@ -130,6 +130,47 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     );
     expect(() => toMatchVenueView(null)).toThrow('Inconsistencia de datos: partido sin cancha');
     expect(() => toMatchDetail(BASE_ROW, null, VIEWER)).toThrow('Inconsistencia de datos: partido sin dueño');
+  });
+
+  describe('MatchVenueView.comuna (SCRUM-123)', () => {
+    const VENUE = { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Santiago' };
+    const COMUNA = { id: 'comuna-nunoa', nombre: 'Ñuñoa', region: 'RM' };
+
+    it('cancha con comuna → { id, nombre } (sin region) y el resto de campos intacto', () => {
+      const view = toMatchVenueView({ ...VENUE, comunaId: COMUNA.id, comuna: COMUNA });
+      expect(view).toEqual({ ...VENUE, comuna: { id: 'comuna-nunoa', nombre: 'Ñuñoa' } });
+      expect(Object.keys(view).sort()).toEqual(['address', 'city', 'comuna', 'id', 'name']);
+      expect(Object.keys(view.comuna ?? {}).sort()).toEqual(['id', 'nombre']);
+    });
+
+    it('cancha sin comuna (comunaId null) → comuna null', () => {
+      expect(toMatchVenueView({ ...VENUE, comunaId: null })).toEqual({ ...VENUE, comuna: null });
+      expect(toMatchVenueView({ ...VENUE, comunaId: null, comuna: null }).comuna).toBeNull();
+    });
+
+    it('comunaId sin la relación incluida → 500 defensivo (nunca null silencioso)', () => {
+      expect(() => toMatchVenueView({ ...VENUE, comunaId: COMUNA.id })).toThrow(
+        'Inconsistencia de datos: cancha sin comuna',
+      );
+      expect(() => toMatchVenueView({ ...VENUE, comunaId: COMUNA.id, comuna: null })).toThrow(
+        'Inconsistencia de datos: cancha sin comuna',
+      );
+    });
+
+    it('MatchSummary y MatchDetail exponen venue.comuna (con y sin comuna)', () => {
+      const withComuna: MatchRow = { ...BASE_ROW, venue: { ...VENUE, comunaId: COMUNA.id, comuna: COMUNA } };
+      const owner = { id: 'user-owner', nombre: 'Capitán' };
+      expect(toMatchSummary(withComuna, VIEWER).venue.comuna).toEqual({ id: 'comuna-nunoa', nombre: 'Ñuñoa' });
+      expect(toMatchDetail(withComuna, owner, VIEWER).venue.comuna).toEqual({ id: 'comuna-nunoa', nombre: 'Ñuñoa' });
+      expect(toMatchSummary(BASE_ROW, VIEWER).venue.comuna).toBeNull();
+      expect(toMatchDetail(BASE_ROW, owner, VIEWER).venue).toEqual({
+        id: 'venue-1',
+        name: 'Cancha Central',
+        address: 'Av. Uno 123',
+        city: 'Córdoba',
+        comuna: null,
+      });
+    });
   });
 
   describe('toMatchViewer (AC-19)', () => {
