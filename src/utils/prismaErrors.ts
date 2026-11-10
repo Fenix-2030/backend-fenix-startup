@@ -18,6 +18,14 @@ import { ApiError } from './httpError';
  *   `$queryRaw`/`$executeRaw` como `P2010` con ese mismo SQLSTATE y sin
  *   `meta.code` (formas fijadas contra Postgres real en
  *   tests/integration/lockTimeout.int.test.ts).
+ * - SCRUM-109: pool de `pg` agotado (`connectionTimeoutMillis` de
+ *   `PG_POOL_OPTIONS` vencido) → 503 por el mismo motivo. Forma medida contra
+ *   PG17 con Prisma 7.10.1 + pg-pool 3.14.0: un `Error` plano de pg-pool, SIN
+ *   `code` ni `meta`, con message exacto `timeout exceeded when trying to
+ *   connect` (igual en `$queryRaw`, consultas del ORM y al abrir `$transaction`;
+ *   Prisma no lo envuelve). Al no traer código, se reconoce por igualdad EXACTA
+ *   del message (no `includes`) y ausencia de `code`; la forma está fijada en
+ *   tests/integration/poolTimeout.int.test.ts para que un upgrade la rompa.
  * - SCRUM-18: violación de la exclusion constraint `matches_venue_no_overlap`
  *   (`23P01`, dos partidos confirmados solapados en la misma cancha) → 409
  *   con `VENUE_SLOT_TAKEN_MESSAGE`. Hoy solo `accept` puede provocarla; se
@@ -65,6 +73,17 @@ function isLockTimeout(err: unknown): boolean {
   );
 }
 
+/** Message exacto con el que pg-pool rechaza al vencer `connectionTimeoutMillis` (SCRUM-109). */
+export const PG_POOL_CONNECT_TIMEOUT_MESSAGE = 'timeout exceeded when trying to connect';
+
+function isPoolConnectTimeout(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.message === PG_POOL_CONNECT_TIMEOUT_MESSAGE &&
+    (err as { code?: unknown }).code === undefined
+  );
+}
+
 function prismaErrorCode(err: unknown): unknown {
   return typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
 }
@@ -77,7 +96,7 @@ export function mapPrismaError(err: unknown): ApiError | null {
   if (isVenueOverlapError(err)) {
     return new ApiError(409, VENUE_SLOT_TAKEN_MESSAGE);
   }
-  if (prismaErrorCode(err) === PRISMA_TRANSACTION_ERROR_CODE || isLockTimeout(err)) {
+  if (prismaErrorCode(err) === PRISMA_TRANSACTION_ERROR_CODE || isLockTimeout(err) || isPoolConnectTimeout(err)) {
     return new ApiError(503, SERVICE_BUSY_MESSAGE);
   }
   return null;

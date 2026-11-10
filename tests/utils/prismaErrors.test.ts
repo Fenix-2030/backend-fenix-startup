@@ -5,6 +5,7 @@ import { ApiError } from '../../src/utils/httpError';
 import {
   isVenueOverlapError,
   mapPrismaError,
+  PG_POOL_CONNECT_TIMEOUT_MESSAGE,
   SERVICE_BUSY_MESSAGE,
   VENUE_SLOT_TAKEN_MESSAGE,
 } from '../../src/utils/prismaErrors';
@@ -244,6 +245,51 @@ describe('mapPrismaError: lock timeout de Prisma 7 en raw queries (P2010, SCRUM-
     app.get('/busyRaw', (_req, _res, next) => next(rawError('55P03')));
     app.use(errorHandler);
     const res = await request(app).get('/busyRaw');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+  });
+});
+
+/**
+ * SCRUM-109: pool de `pg` agotado. pg-pool rechaza con un `Error` plano, sin
+ * `code` ni `meta` (forma real fijada en tests/integration/poolTimeout.int.test.ts).
+ */
+describe('mapPrismaError: pool de pg agotado (SCRUM-109)', () => {
+  const poolTimeout = (): Error => new Error('timeout exceeded when trying to connect');
+
+  it('el message es el de pg-pool', () => {
+    expect(PG_POOL_CONNECT_TIMEOUT_MESSAGE).toBe('timeout exceeded when trying to connect');
+  });
+
+  it('Error de pg-pool por connectionTimeoutMillis → ApiError 503 con SERVICE_BUSY_MESSAGE', () => {
+    const mapped = mapPrismaError(poolTimeout());
+    expect(mapped).toBeInstanceOf(ApiError);
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.message).toBe(SERVICE_BUSY_MESSAGE);
+    expect(mapped?.errors).toBeUndefined();
+  });
+
+  it('con clientVersion (como lo deja Prisma en $queryRaw / ORM) sigue siendo 503', () => {
+    expect(mapPrismaError(Object.assign(poolTimeout(), { clientVersion: '7.10.1' }))?.status).toBe(503);
+  });
+
+  it.each([
+    ['mismo message pero con code', Object.assign(poolTimeout(), { code: 'P2010' })],
+    ['message que solo contiene el texto', new Error('x: timeout exceeded when trying to connect')],
+    ['message con otra mayúscula', new Error('Timeout exceeded when trying to connect')],
+    ['objeto plano con el message', { message: 'timeout exceeded when trying to connect' }],
+    ['string', 'timeout exceeded when trying to connect'],
+    ['Error de conexión rechazada', Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' })],
+    ['Error genérico', new Error('boom')],
+  ])('%s → sin mapeo', (_label, err) => {
+    expect(mapPrismaError(err)).toBeNull();
+  });
+
+  it('el errorHandler responde 503 con el envelope estándar, sin detalles del driver', async () => {
+    const app = express();
+    app.get('/pool', (_req, _res, next) => next(poolTimeout()));
+    app.use(errorHandler);
+    const res = await request(app).get('/pool');
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
   });
