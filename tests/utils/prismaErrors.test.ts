@@ -70,21 +70,27 @@ describe('errorHandler + P2028', () => {
  * reproducen las REALES (la de Prisma 7 la fija además el test de integración
  * tests/integration/reservasExclusion.int.test.ts, AC-07).
  */
-describe('isVenueOverlapError + mapPrismaError (SCRUM-18)', () => {
-  const prisma7Overlap = Object.assign(
-    new Error('Invalid `tx.match.updateMany()` invocation: Database error. Code: `23P01`.'),
-    {
-      name: 'PrismaClientKnownRequestError',
-      code: 'P2039',
-      meta: { modelName: 'Match', driverAdapterError: { cause: { originalCode: '23P01', kind: 'postgres' } } },
+/** Forma real (PG17, Prisma 7.10.1): SQLSTATE y texto de Postgres en meta.driverAdapterError.cause. */
+function overlapError(opts: { code?: string; originalCode?: unknown; originalMessage?: unknown; message?: string } = {}): Error {
+  const constraintMsg = 'conflicting key value violates exclusion constraint "matches_venue_no_overlap"';
+  return Object.assign(new Error(opts.message ?? `Database error. Code: \`23P01\`. Message: \`${constraintMsg}\``), {
+    name: 'PrismaClientKnownRequestError',
+    code: opts.code ?? 'P2039',
+    meta: {
+      modelName: 'Match',
+      driverAdapterError: {
+        name: 'DriverAdapterError',
+        cause: {
+          originalCode: 'originalCode' in opts ? opts.originalCode : '23P01',
+          originalMessage: 'originalMessage' in opts ? opts.originalMessage : constraintMsg,
+          kind: 'postgres',
+        },
+      },
     },
-  );
-  const prisma6Overlap = Object.assign(
-    new Error(
-      'PostgresError { code: "23P01", message: "conflicting key value violates exclusion constraint \\"matches_venue_no_overlap\\"" }',
-    ),
-    { name: 'PrismaClientUnknownRequestError' },
-  );
+  });
+}
+
+describe('isVenueOverlapError + mapPrismaError (SCRUM-18, SCRUM-106: SQLSTATE + nombre)', () => {
   const prisma7LockTimeout = Object.assign(new Error('Invalid `tx.match.updateMany()` invocation'), {
     name: 'PrismaClientKnownRequestError',
     code: 'P2039',
@@ -92,8 +98,12 @@ describe('isVenueOverlapError + mapPrismaError (SCRUM-18)', () => {
   });
 
   it.each([
-    ['Prisma 7 (P2039 + originalCode 23P01)', prisma7Overlap],
-    ['Prisma 6 (nombre de la constraint en message)', prisma6Overlap],
+    ['ORM (P2039 + 23P01 + nombre)', overlapError()],
+    ['raw query (P2010 + 23P01 + nombre)', overlapError({ code: 'P2010' })],
+    [
+      'mensaje de Postgres en otro idioma (lc_messages), mismo nombre',
+      overlapError({ originalMessage: 'llave en conflicto viola restricción de exclusión «x» "matches_venue_no_overlap"' }),
+    ],
   ])('%s → true y mapea a 409 con el mensaje del contrato', (_label, err) => {
     expect(isVenueOverlapError(err)).toBe(true);
     const mapped = mapPrismaError(err);
@@ -104,15 +114,39 @@ describe('isVenueOverlapError + mapPrismaError (SCRUM-18)', () => {
   });
 
   it.each([
+    // SCRUM-106 AC-3
+    ['23P01 sin nombre (otra exclusion constraint)', overlapError({ originalMessage: 'conflicting key value violates exclusion constraint "players_no_overlap"' })],
+    ['23P01 con originalMessage ausente', overlapError({ originalMessage: undefined })],
+    ['23P01 con originalMessage no string', overlapError({ originalMessage: 42 })],
+    ['23P01 con un nombre que empieza igual', overlapError({ originalMessage: 'exclusion constraint "matches_venue_no_overlap_v2"' })],
+    ['23P01 con el nombre solo en message (no en el texto del driver)', overlapError({ originalMessage: 'otra', message: 'matches_venue_no_overlap' })],
+    [
+      'nombre en message sin 23P01 (forma Prisma 6, ya no se acepta)',
+      Object.assign(
+        new Error('PostgresError { code: "23P01", message: "conflicting key value violates exclusion constraint \\"matches_venue_no_overlap\\"" }'),
+        { name: 'PrismaClientUnknownRequestError' },
+      ),
+    ],
+    ['nombre en originalMessage con otro SQLSTATE (23505)', overlapError({ originalCode: '23505' })],
     ['lock timeout de Prisma 7 (originalCode 55P03)', prisma7LockTimeout],
     ['P2002', Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })],
     ['P2028', Object.assign(new Error('Transaction API error'), { code: 'P2028' })],
     ['Error genérico', new Error('x')],
-    ['objeto plano que imita la forma (no es Error)', { message: 'matches_venue_no_overlap', meta: { driverAdapterError: { cause: { originalCode: '23P01' } } } }],
+    [
+      'objeto plano que imita la forma (no es Error)',
+      { message: 'x', meta: { driverAdapterError: { cause: { originalCode: '23P01', originalMessage: '"matches_venue_no_overlap"' } } } },
+    ],
     ['null', null],
+    ['undefined', undefined],
     ['string', 'matches_venue_no_overlap'],
   ])('%s → false', (_label, err) => {
     expect(isVenueOverlapError(err)).toBe(false);
+  });
+
+  it('23P01 de otra constraint no devuelve el 409 de reservas', () => {
+    const mapped = mapPrismaError(overlapError({ originalMessage: 'conflicting key value violates exclusion constraint "players_no_overlap"' }));
+    expect(mapped?.status).not.toBe(409);
+    expect(mapped).toBeNull();
   });
 
   it('el mensaje del contrato es el de la tarjeta', () => {
@@ -122,14 +156,7 @@ describe('isVenueOverlapError + mapPrismaError (SCRUM-18)', () => {
 
 describe('errorHandler + 23P01 (SCRUM-18)', () => {
   const app = express();
-  app.post('/accept', (_req, _res, next) =>
-    next(
-      Object.assign(new Error('Database error. Code: `23P01`.'), {
-        code: 'P2039',
-        meta: { driverAdapterError: { cause: { originalCode: '23P01' } } },
-      }),
-    ),
-  );
+  app.post('/accept', (_req, _res, next) => next(overlapError()));
   app.use(errorHandler);
 
   it('responde 409 con el envelope estándar, sin errors ni stack', async () => {
@@ -167,7 +194,7 @@ describe('mapPrismaError: lock timeout de Prisma 7 (SCRUM-99)', () => {
   });
 
   it('P2039 + 23P01 conserva su mapeo de SCRUM-18 (409), no 503', () => {
-    const mapped = mapPrismaError(prisma7Error('23P01'));
+    const mapped = mapPrismaError(overlapError());
     expect(mapped?.status).toBe(409);
     expect(mapped?.message).toBe(VENUE_SLOT_TAKEN_MESSAGE);
   });
