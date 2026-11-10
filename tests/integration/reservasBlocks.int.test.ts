@@ -221,29 +221,8 @@ describeIntegration('Reservas A: bloques, horario ocupado y ocupación (SCRUM-24
     expect(res.body.data.blocks).toEqual([{ startAt: '2027-09-05T04:00:00.000Z', endAt: '2027-09-05T05:00:00.000Z' }]);
   });
 
-  it('el plan de la consulta de ocupación puede usar el índice (venueId, startAt)', async () => {
-    // Con enable_seqscan=off se fuerza a elegir entre índices: debe aparecer el compuesto.
-    const plan = await prisma.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off');
-      return tx.$queryRawUnsafe<{ 'QUERY PLAN': string }[]>(
-        `EXPLAIN SELECT "startAt", "endAt" FROM "matches"
-         WHERE "venueId" = $1 AND "status" = 'confirmado' AND "startAt" < $2 AND "endAt" > $3
-         ORDER BY "startAt" ASC, "id" ASC LIMIT 500`,
-        world.venueId,
-        new Date('2026-12-06T03:00:00.000Z'),
-        new Date('2026-12-05T03:00:00.000Z'),
-      );
-    });
-    // SCRUM-18: la exclusion constraint agrega un índice GiST parcial
-    // (venueId, tsrange) WHERE status='confirmado' que también sirve a esta
-    // consulta. Con la tabla casi vacía el planner elige entre ese, el
-    // compuesto y "matches_venueId_idx" según los datos sembrados, así que se
-    // exige que entre por un índice de venueId y que no recorra la tabla. Que
-    // el compuesto existe lo prueba el test de pg_indexes de arriba.
-    const text = plan.map((r) => r['QUERY PLAN']).join('\n');
-    expect(text).toMatch(
-      /Index (Only )?Scan (using|on) "?(matches_venueId_startAt_idx|matches_venueId_idx|matches_venue_no_overlap)"?/,
-    );
-    expect(text).not.toContain('Seq Scan');
-  });
+  // SCRUM-106: el test del plan de la consulta de ocupación se movió a
+  // occupancyPlan.int.test.ts. Allá corre con volumen y ANALYZE sobre el SQL real
+  // que envía Prisma, y exige el GiST parcial `matches_venue_no_overlap` por nombre.
+  // Acá, con la tabla casi vacía, el planner elegía cualquier índice de venueId.
 });

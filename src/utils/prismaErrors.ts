@@ -90,22 +90,27 @@ export const VENUE_OVERLAP_CONSTRAINT = 'matches_venue_no_overlap';
 export const PG_EXCLUSION_VIOLATION = '23P01';
 
 /**
- * SCRUM-18: ¿el error es la violación de `matches_venue_no_overlap`? Regla
- * dual del spike (02-11), fijada por tests de integración contra Postgres real
- * (tests/integration/reservasExclusion.int.test.ts, AC-07):
- * - Prisma 7 + adapter-pg: KnownRequestError `P2039` con
- *   `meta.driverAdapterError.cause.originalCode === '23P01'` (hoy la única
- *   exclusion constraint del esquema es esta).
- * - Prisma 6 / respaldo: el nombre de la constraint en `message`.
+ * SCRUM-18 / SCRUM-106: ¿el error es la violación de `matches_venue_no_overlap`?
+ * Exige las DOS cosas, medidas contra Postgres 17 con Prisma 7.10.1 + adapter-pg
+ * (tests/integration/reservasExclusion.int.test.ts, AC-07 y SCRUM-106):
+ * - SQLSTATE `23P01` en `meta.driverAdapterError.cause.originalCode` (llega así
+ *   en `P2039` del ORM y en `P2010` de `$queryRaw`/`$executeRaw`), y
+ * - el nombre de la constraint, entre comillas dobles, en
+ *   `meta.driverAdapterError.cause.originalMessage` (el driver no trae un campo
+ *   `constraint`; el nombre viaja solo en el texto de Postgres, y las comillas
+ *   evitan aceptar otra constraint cuyo nombre empiece igual). Solo se mira el
+ *   nombre, no la frase de Postgres, que cambia con `lc_messages`.
+ * Otra exclusion constraint (23P01 con otro nombre) ya NO da el 409 de reservas.
+ * La forma de Prisma 6 (solo el nombre en `message`, sin SQLSTATE) deja de
+ * aceptarse: develop corre Prisma 7 con versión fijada (SCRUM-62/109).
  * Si un upgrade de Prisma cambia la forma, el test de integración se rompe
  * en vez de dejar pasar un 500.
  */
 export function isVenueOverlapError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
+  if (!(err instanceof Error) || driverAdapterSqlState(err) !== PG_EXCLUSION_VIOLATION) {
     return false;
   }
-  return (
-    driverAdapterSqlState(err) === PG_EXCLUSION_VIOLATION ||
-    err.message.includes(VENUE_OVERLAP_CONSTRAINT)
-  );
+  const originalMessage = (err as { meta?: { driverAdapterError?: { cause?: { originalMessage?: unknown } } } }).meta
+    ?.driverAdapterError?.cause?.originalMessage;
+  return typeof originalMessage === 'string' && originalMessage.includes(`"${VENUE_OVERLAP_CONSTRAINT}"`);
 }

@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Prisma } from '@prisma/client';
 import request from 'supertest';
-import { isVenueOverlapError } from '../../src/utils/prismaErrors';
+import { ApiError } from '../../src/utils/httpError';
+import { isVenueOverlapError, mapPrismaError, VENUE_SLOT_TAKEN_MESSAGE } from '../../src/utils/prismaErrors';
 import {
   bearerFor,
   createIntegrationApp,
@@ -249,8 +250,31 @@ describeIntegration('Reservas B: exclusión de confirmados solapados (SCRUM-18, 
       expect((err as Prisma.PrismaClientKnownRequestError).code).toBe('P2039');
       expect(sqlState(err)).toBe('23P01');
       expect((err as Error).message).toContain(CONSTRAINT);
+      // SCRUM-106: el nombre viaja en cause.originalMessage (no hay campo `constraint`).
+      const cause = (err as { meta?: { driverAdapterError?: { cause?: Record<string, unknown> } } }).meta
+        ?.driverAdapterError?.cause;
+      expect(cause?.constraint).toBeUndefined();
+      expect(cause?.originalMessage).toEqual(expect.stringContaining(`"${CONSTRAINT}"`));
       expect(isVenueOverlapError(err)).toBe(true);
+      // SCRUM-106 AC-1: y el mapeo compartido da el 409 del contrato.
+      const mapped = mapPrismaError(err);
+      expect(mapped).toBeInstanceOf(ApiError);
+      expect(mapped?.status).toBe(409);
+      expect(mapped?.message).toBe(VENUE_SLOT_TAKEN_MESSAGE);
       expect(await statusOf(p2)).toBe('propuesto'); // rollback automático
+    });
+
+    it('SCRUM-106 AC-1: violación real vía $executeRaw (P2010 + 23P01 + nombre) → true y 409', async () => {
+      const { p1, p2 } = await seedPair([19, 20.5], [20, 21]);
+      await prisma.match.update({ where: { id: p1 }, data: { status: 'confirmado' } });
+      const err = await captureError(() =>
+        prisma.$executeRaw`UPDATE "matches" SET "status" = 'confirmado' WHERE "id" = ${p2}`,
+      );
+      expect((err as { code?: string }).code).toBe('P2010');
+      expect(sqlState(err)).toBe('23P01');
+      expect(isVenueOverlapError(err)).toBe(true);
+      expect(mapPrismaError(err)?.status).toBe(409);
+      expect(await statusOf(p2)).toBe('propuesto');
     });
 
     it('violación real fuera de transacción (create del ORM) → true', async () => {
@@ -270,6 +294,53 @@ describeIntegration('Reservas B: exclusión de confirmados solapados (SCRUM-18, 
         }),
       );
       expect(isVenueOverlapError(err)).toBe(true);
+    });
+
+    it('SCRUM-106 AC-2: otra constraint EXCLUDE (tabla auxiliar, $executeRaw) → 23P01 real pero false y sin 409', async () => {
+      await prisma.$executeRawUnsafe('DROP TABLE IF EXISTS "scrum106_aux_excl"');
+      await prisma.$executeRawUnsafe(
+        `CREATE TABLE "scrum106_aux_excl" ("k" int, "r" int4range,
+           CONSTRAINT "scrum106_aux_no_overlap" EXCLUDE USING gist ("k" WITH =, "r" WITH &&))`,
+      );
+      try {
+        await prisma.$executeRawUnsafe(`INSERT INTO "scrum106_aux_excl" VALUES (1, int4range(1, 10))`);
+        const err = await captureError(() =>
+          prisma.$executeRawUnsafe(`INSERT INTO "scrum106_aux_excl" VALUES (1, int4range(5, 8))`),
+        );
+        expect(sqlState(err)).toBe('23P01');
+        expect(isVenueOverlapError(err)).toBe(false);
+        expect(mapPrismaError(err)).toBeNull();
+      } finally {
+        await prisma.$executeRawUnsafe('DROP TABLE IF EXISTS "scrum106_aux_excl"');
+      }
+    });
+
+    it('SCRUM-106 AC-2: otra constraint EXCLUDE sobre matches violada por el ORM (P2039 + 23P01) → false y sin 409', async () => {
+      // Constraint temporal: un mismo dueño no puede tener dos partidos "propuesto" solapados.
+      await prisma.$executeRawUnsafe('ALTER TABLE "matches" DROP CONSTRAINT IF EXISTS "scrum106_owner_no_overlap"');
+      const { p1, p2 } = await seedPair([19, 20.5], [20, 21]);
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE "matches" ADD CONSTRAINT "scrum106_owner_no_overlap"
+           EXCLUDE USING gist ("ownerId" WITH =, tsrange("startAt", "endAt", '[)') WITH &&)
+           WHERE ("status" = 'rechazado')`,
+      );
+      try {
+        await prisma.match.update({ where: { id: p1 }, data: { status: 'rechazado' } });
+        const err = await captureError(() =>
+          prisma.$transaction(async (tx: Tx) => {
+            await tx.match.updateMany({ where: { id: p2, status: 'propuesto' }, data: { status: 'rechazado' } });
+          }),
+        );
+        expect((err as { code?: string }).code).toBe('P2039');
+        expect(sqlState(err)).toBe('23P01');
+        expect((err as Error).message).toContain('scrum106_owner_no_overlap');
+        expect(isVenueOverlapError(err)).toBe(false);
+        expect(mapPrismaError(err)?.status).not.toBe(409);
+        expect(mapPrismaError(err)).toBeNull();
+        expect(await statusOf(p2)).toBe('propuesto');
+      } finally {
+        await prisma.$executeRawUnsafe('ALTER TABLE "matches" DROP CONSTRAINT IF EXISTS "scrum106_owner_no_overlap"');
+      }
     });
 
     it('P2002 real (PK compuesta de match_teams) → false', async () => {
