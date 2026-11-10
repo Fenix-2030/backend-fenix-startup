@@ -135,3 +135,39 @@ describe('PATCH /api/teams/:teamId/members/:userId (SCRUM-15, AC-08)', () => {
     expect(res.status).toBe(404);
   });
 });
+
+/**
+ * SCRUM-113: la respuesta de la transferencia se arma DENTRO de la
+ * transacción (con el `tx`). Si el equipo no está al leerlo ahí (defensivo:
+ * hoy no hay borrado físico), 404 plano, sin emails.
+ */
+describe('PATCH transferencia de capitanía: lectura de la respuesta en la transacción (SCRUM-113)', () => {
+  it('equipo ausente al leer la respuesta dentro de la transacción → 404 "Equipo no encontrado"', async () => {
+    __resetMockPrisma();
+    const app = createTestApp();
+    const captain = await seedUser('cap113@fenix.app', 'Capitán 113');
+    const player = await seedUser('jug113@fenix.app', 'Jugador 113');
+    const team = await createTeamViaApi(app, captain, { name: 'Equipo 113', sport: 'futbol' });
+    const teamId = team.id as string;
+    await request(app).post(`/api/teams/${teamId}/members`).set('Authorization', bearer(captain)).send({ email: player.email });
+
+    const { prisma } = jest.requireMock<typeof import('../../../src/config/prisma')>('../../../src/config/prisma');
+    const realTx = prisma.$transaction.bind(prisma) as (fn: (tx: unknown) => Promise<unknown>, o?: object) => Promise<unknown>;
+    jest.spyOn(prisma, '$transaction').mockImplementationOnce(((fn: (tx: unknown) => Promise<unknown>, o?: object) =>
+      realTx(async (tx) => {
+        const txTeam = (tx as { team: { findUnique: (...a: unknown[]) => Promise<unknown> } }).team;
+        jest.spyOn(txTeam, 'findUnique').mockResolvedValueOnce(null);
+        return fn(tx);
+      }, o)) as never);
+
+    const res = await request(app)
+      .patch(`/api/teams/${teamId}/members/${player.id}`)
+      .set('Authorization', bearer(captain))
+      .send({ role: 'capitan' });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ status: 'error', message: 'Equipo no encontrado' });
+    expect(res.text).not.toContain('@fenix.app');
+    jest.restoreAllMocks();
+  });
+});

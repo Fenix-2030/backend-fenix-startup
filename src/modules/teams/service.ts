@@ -125,13 +125,22 @@ export class TeamsService {
     return this.buildDetail(team, role === 'capitan');
   }
 
-  private async buildDetail(team: TeamRow, includeEmail: boolean): Promise<TeamDetailView> {
-    const members = await prisma.teamMember.findMany({
+  /**
+   * `db`: cliente donde se leen miembros y comunas. SCRUM-113: `changeRole`
+   * pasa su `tx` para que la respuesta se lea ANTES del commit de la
+   * transferencia.
+   */
+  private async buildDetail(
+    team: TeamRow,
+    includeEmail: boolean,
+    db: Tx | typeof prisma = prisma,
+  ): Promise<TeamDetailView> {
+    const members = await db.teamMember.findMany({
       where: { teamId: team.id },
       include: { user: { select: { id: true, email: includeEmail, nombre: true } } },
       orderBy: { joinedAt: 'asc' },
     });
-    const comunas = await teamsComunas(prisma, [team.id]);
+    const comunas = await teamsComunas(db, [team.id]);
     return toTeamDetail(team, members, comunas.get(team.id) ?? [], { includeEmail });
   }
 
@@ -314,7 +323,7 @@ export class TeamsService {
       );
     }
     try {
-      await prisma.$transaction(async (tx) => {
+      return await prisma.$transaction(async (tx) => {
         await setLockTimeout(tx);
         const demoted = await tx.teamMember.updateMany({
           where: { teamId, userId, role: 'capitan' },
@@ -335,6 +344,19 @@ export class TeamsService {
             ? new ApiError(409, CAPTAIN_TRANSFER_CONFLICT_MESSAGE)
             : new ApiError(404, MEMBER_NOT_FOUND_MESSAGE);
         }
+        // SCRUM-96 (AC-3): la respuesta del PATCH es para quien hizo la operación
+        // COMO capitán (autorizado arriba y re-verificado con lock en esta
+        // transacción), así que lleva los emails aunque ya no lo sea. Desde el
+        // siguiente request rige su rol actual (AC-4).
+        // SCRUM-113: se lee DENTRO de la transacción, antes del commit. El nuevo
+        // capitán solo puede agregar miembros cuando su promoción está
+        // commiteada (su requireCaptain no la ve antes), así que ningún alta
+        // suya puede aparecer con email en esta respuesta al ex-capitán.
+        const team = await tx.team.findUnique({ where: { id: teamId } });
+        if (!team) {
+          throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+        }
+        return this.buildDetail(team, true, tx);
       }, TX_OPTIONS);
     } catch (err) {
       if (isCaptainIndexViolation(err)) {
@@ -342,12 +364,6 @@ export class TeamsService {
       }
       throw err;
     }
-    // SCRUM-96 (AC-3): la respuesta del PATCH es para quien hizo la operación
-    // COMO capitán (autorizado arriba y re-verificado con lock en la misma
-    // transacción), así que lleva los emails aunque ya no lo sea. Desde el
-    // siguiente request rige su rol actual (AC-4).
-    const { team } = await this.requireMember(userId, teamId);
-    return this.buildDetail(team, true);
   }
 
   /**
