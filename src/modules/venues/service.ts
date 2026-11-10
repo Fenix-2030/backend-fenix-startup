@@ -287,11 +287,14 @@ export class VenuesService {
   /**
    * SOFT-DELETE idempotente: marca archived=true si no lo estaba (la fila y
    * las fotos se conservan — prohibido hard-delete). Repetir → mismo 204.
+   * SCRUM-108 (AC-5): la escritura también condiciona por dueño en la base
+   * (`updateMany` con `ownerId`), igual que el PATCH; count 0 (otra request ya
+   * la archivó) sigue siendo 204.
    */
   async archive(userId: string, venueId: string): Promise<void> {
     const venue = await this.findOwned(userId, venueId);
     if (!venue.archived) {
-      await prisma.venue.update({ where: { id: venueId }, data: { archived: true } });
+      await prisma.venue.updateMany({ where: { id: venueId, ownerId: userId }, data: { archived: true } });
     }
   }
 
