@@ -62,5 +62,8 @@ scripts/smoke.sh https://fenix-backend.herokuapp.com https://fenix-frontend.hero
   es una variable faltante o mal escrita.
 - **Rollback de código**: `heroku releases:rollback vNN -a fenix-backend`. No revierte
   migraciones; por eso las migraciones son aditivas.
+- **Migración cancelada por `lock_timeout`** (`P3018`, `55P03`): otra transacción retenía la
+  tabla. Para recuperarla y reintentar, sigue `docs/MIGRATIONS.md` (también trae el patrón de
+  `lock_timeout` para migraciones nuevas).
 - **`heroku config:set` que rompe el arranque**: Heroku revierte la config. Comprueba con
   `heroku config:get NOMBRE -a fenix-backend` después de cada cambio.
