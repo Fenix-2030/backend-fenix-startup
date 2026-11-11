@@ -17,3 +17,10 @@ export const TX_TIMEOUT_MS = 10000;
 export const TX_LOCK_TIMEOUT_MS = 4000;
 
 export const TX_OPTIONS = { maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS } as const;
+
+/**
+ * SCRUM-152: segundos de la cabecera `Retry-After` de todo 503 SERVICE_BUSY
+ * (P2028, lock timeout 55P03, timeout del pool; ver src/utils/prismaErrors.ts).
+ * Fijo y chico: es contención transitoria, del orden de TX_LOCK_TIMEOUT_MS.
+ */
+export const SERVICE_BUSY_RETRY_AFTER_S = 3;

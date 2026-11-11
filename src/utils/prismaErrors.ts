@@ -1,3 +1,4 @@
+import { SERVICE_BUSY_RETRY_AFTER_S } from '../config/transactions';
 import { ApiError } from './httpError';
 
 /**
@@ -97,7 +98,7 @@ export function mapPrismaError(err: unknown): ApiError | null {
     return new ApiError(409, VENUE_SLOT_TAKEN_MESSAGE);
   }
   if (prismaErrorCode(err) === PRISMA_TRANSACTION_ERROR_CODE || isLockTimeout(err) || isPoolConnectTimeout(err)) {
-    return new ApiError(503, SERVICE_BUSY_MESSAGE);
+    return new ApiError(503, SERVICE_BUSY_MESSAGE, undefined, { retryAfterSeconds: SERVICE_BUSY_RETRY_AFTER_S });
   }
   return null;
 }
