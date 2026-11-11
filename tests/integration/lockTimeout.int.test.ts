@@ -13,6 +13,7 @@ import {
   type IntWorld,
 } from './helpers/db';
 import { clock } from '../../src/utils/clock';
+import { SERVICE_BUSY_RETRY_AFTER_S } from '../../src/config/transactions';
 
 /**
  * SCRUM-99 (match-path): con Prisma 7 + adapter-pg un lock timeout de Postgres
@@ -276,5 +277,35 @@ describeIntegration('Lock timeout 55P03 con Prisma 7 → 503 (SCRUM-99, Postgres
     const afterRetry = await prisma.team.findUnique({ where: { id: team.id }, select: { archived: true } });
     expect(afterRetry?.archived).toBe(true);
     expect(await statusOf(pending)).toBe('cancelado');
+  });
+  /**
+   * SCRUM-152 (AC-1): el 503 SERVICE_BUSY por lock timeout REAL lleva
+   * `Retry-After` = constante, con el body de siempre, y CORS la expone al
+   * origen permitido.
+   */
+  it('SCRUM-152 AC-1: POST /accept con la fila del partido retenida → 503, body idéntico y Retry-After = constante', async () => {
+    const matchId = await insertMatch(world);
+    const lock = await holdMatchLock(matchId);
+    let res: request.Response;
+    try {
+      res = await request(app)
+        .post(`/api/matches/${matchId}/accept`)
+        .set('Origin', 'http://localhost:5173')
+        .set('Authorization', bearerFor(world.rivalCaptain));
+    } finally {
+      await lock.release();
+    }
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+    expect(res.headers['retry-after']).toBe(String(SERVICE_BUSY_RETRY_AFTER_S));
+    expect(res.headers['access-control-expose-headers']?.split(/\s*,\s*/)).toContain('Retry-After');
+    expect(await statusOf(matchId)).toBe('propuesto');
+
+    // El reintento (ya sin lock) no lleva Retry-After.
+    const retry = await request(app)
+      .post(`/api/matches/${matchId}/accept`)
+      .set('Authorization', bearerFor(world.rivalCaptain));
+    expect(retry.status).toBe(200);
+    expect(retry.headers['retry-after']).toBeUndefined();
   });
 });

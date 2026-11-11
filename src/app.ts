@@ -13,6 +13,8 @@ import { ApiError } from './utils/httpError';
 import { mapPrismaError } from './utils/prismaErrors';
 
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
+/** SCRUM-152: cabeceras no safelisted que el frontend (orígenes permitidos) puede leer. */
+const CORS_EXPOSED_HEADERS = ['Retry-After'];
 
 /**
  * Punto de montaje de auth: lo usan el guard CSRF y el router. Una sola
@@ -72,6 +74,9 @@ export function errorHandler(
     const payload: Record<string, unknown> = { status: 'error', message: err.message };
     if (err.errors) {
       payload.errors = err.errors;
+    }
+    if (err.retryAfterSeconds !== undefined) {
+      res.set('Retry-After', String(err.retryAfterSeconds));
     }
     res.status(err.status).json(payload);
     return;
@@ -133,10 +138,18 @@ export function createApp(options: AppOptions = {}): express.Express {
   }
   const corsOrigins = options.corsOrigins ?? [DEFAULT_CORS_ORIGIN];
 
+  // SCRUM-152: `Retry-After` (503 SERVICE_BUSY) no es safelisted; se expone
+  // solo a orígenes permitidos, así un origen no permitido recibe exactamente
+  // las mismas cabeceras CORS que antes.
   app.use(
-    cors({
-      origin: corsOrigins,
-      credentials: true,
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      const allowed = typeof origin === 'string' && corsOrigins.includes(origin);
+      callback(null, {
+        origin: corsOrigins,
+        credentials: true,
+        ...(allowed ? { exposedHeaders: CORS_EXPOSED_HEADERS } : {}),
+      });
     }),
   );
 
