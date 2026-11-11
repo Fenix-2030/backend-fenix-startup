@@ -8,6 +8,7 @@ import {
   type TestUser,
 } from '../../helpers/teamsTestUtils';
 import {
+  __rawLockLog,
   __resetMockPrisma,
   __seedTeamMember,
   __storedTeamMembers,
@@ -36,6 +37,7 @@ const MEMBER_NOT_FOUND = 'El usuario no es miembro del equipo';
 const ONLY_BY_TRANSFER = CAPTAIN_ONLY_BY_TRANSFER_MESSAGE;
 const CANNOT_REMOVE_CAPTAIN = CANNOT_REMOVE_CAPTAIN_MESSAGE;
 const NOT_CAPTAIN = 'Solo el capitán puede realizar esta acción';
+const TEAM_NOT_FOUND = 'Equipo no encontrado';
 
 describe('Teams — concurrencia de capitanía y membresías (SCRUM-31)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -277,6 +279,61 @@ describe('Teams — concurrencia de capitanía y membresías (SCRUM-31)', () => 
       const again = await remove(player);
       expect(again.status).toBe(404);
       expect(again.body).toEqual({ status: 'error', message: MEMBER_NOT_FOUND });
+    });
+  });
+  /**
+   * SCRUM-153: el equipo se archiva entre el pre-chequeo (`requireCaptain`, sin
+   * lock) y la transacción. Se simula archivándolo justo al abrir el
+   * `$transaction`; la verificación con lock real está en
+   * tests/integration/teams.archivedInTx.int.test.ts.
+   */
+  describe('equipo archivado en carrera (SCRUM-153)', () => {
+    function archiveWhenTransactionStarts(): void {
+      const realTransaction = prisma.$transaction.bind(prisma) as (...args: unknown[]) => Promise<unknown>;
+      jest.spyOn(prisma, '$transaction').mockImplementationOnce((async (...args: unknown[]) => {
+        await prisma.team.update({ where: { id: teamId }, data: { archived: true } });
+        return realTransaction(...args);
+      }) as unknown as typeof prisma.$transaction);
+    }
+
+    it('transferencia: el primer lock es FOR SHARE del equipo y, archivado, → 404 sin tocar roles', async () => {
+      archiveWhenTransactionStarts();
+      const updateMany = jest.spyOn(prisma.teamMember, 'updateMany');
+
+      const res = await transfer(player);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ status: 'error', message: TEAM_NOT_FOUND });
+      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(captainsOf(teamId)).toEqual([captain.id]);
+    });
+
+    it('quitar miembro: archivado → 404 y el jugador sigue siendo miembro', async () => {
+      archiveWhenTransactionStarts();
+      const deleteMany = jest.spyOn(prisma.teamMember, 'deleteMany');
+
+      const res = await remove(player);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ status: 'error', message: TEAM_NOT_FOUND });
+      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(deleteMany).not.toHaveBeenCalled();
+      expect(__storedTeamMembers().some((m) => m.teamId === teamId && m.userId === player.id)).toBe(true);
+    });
+
+    it('sin carrera: FOR SHARE del equipo ANTES de los locks de TeamMember', async () => {
+      const queryRaw = jest.spyOn(prisma, '$queryRaw');
+      const updateMany = jest.spyOn(prisma.teamMember, 'updateMany');
+
+      expect((await transfer(player)).status).toBe(200);
+      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(updateMany.mock.invocationCallOrder[0]);
+
+      const deleteMany = jest.spyOn(prisma.teamMember, 'deleteMany');
+      expect((await request(app).delete(`/api/teams/${teamId}/members/${captain.id}`).set('Authorization', bearer(player))).status).toBe(204);
+      expect(queryRaw.mock.invocationCallOrder[1]).toBeLessThan(updateMany.mock.invocationCallOrder[2]);
+      expect(updateMany.mock.invocationCallOrder[2]).toBeLessThan(deleteMany.mock.invocationCallOrder[0]);
     });
   });
 });

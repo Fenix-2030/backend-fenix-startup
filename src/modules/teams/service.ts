@@ -1,6 +1,6 @@
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
-import { lockPendingMatchesOfTeam, lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
+import { lockPendingMatchesOfTeam, lockTeamForUpdate, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
 import { findRivals } from './rivalsRepository';
@@ -298,6 +298,9 @@ export class TeamsService {
    *   2. promover al destino exigiendo que siga siendo `jugador`; count=0 →
    *      se relee: 404 si ya no es miembro, 409 si no.
    *   P2002 del índice de capitán (otro capitán promovido en carrera) → 409.
+   * - SCRUM-153: el primer lock de la transacción es `FOR SHARE` del equipo
+   *   (orden global de dbLocks): espera a un archivado en curso y, si commiteó,
+   *   404 sin tocar roles (`requireCaptain` lee sin lock).
    */
   async changeRole(
     userId: string,
@@ -325,6 +328,7 @@ export class TeamsService {
     try {
       return await prisma.$transaction(async (tx) => {
         await setLockTimeout(tx);
+        await this.lockActiveTeamShared(tx, teamId);
         const demoted = await tx.teamMember.updateMany({
           where: { teamId, userId, role: 'capitan' },
           data: { role: 'jugador' },
@@ -371,7 +375,8 @@ export class TeamsService {
    * solicitante exigiendo que siga siendo capitán (cierra la autorización
    * desactualizada y serializa contra transferencias) y borra al destino solo
    * si es `jugador`. Si no borró nada se relee: 404 si ya no es miembro
-   * (doble remove), 409 si ahora es capitán.
+   * (doble remove), 409 si ahora es capitán. SCRUM-153: antes, `FOR SHARE` del
+   * equipo (orden global de dbLocks); archivado en paralelo → 404 sin borrar.
    */
   async removeMember(userId: string, teamId: string, targetUserId: string): Promise<void> {
     await this.requireCaptain(userId, teamId);
@@ -380,6 +385,7 @@ export class TeamsService {
     }
     await prisma.$transaction(async (tx) => {
       await setLockTimeout(tx);
+      await this.lockActiveTeamShared(tx, teamId);
       await this.lockCaptainMembership(tx, teamId, userId);
       const removed = await tx.teamMember.deleteMany({
         where: { teamId, userId: targetUserId, role: 'jugador' },
@@ -395,6 +401,20 @@ export class TeamsService {
       }
       throw new ApiError(409, CANNOT_REMOVE_CAPTAIN_MESSAGE);
     }, TX_OPTIONS);
+  }
+
+  /**
+   * SCRUM-153: `FOR SHARE` de la fila del equipo, primer lock de la
+   * transacción (orden global Team → TeamMember → matches de dbLocks). Espera
+   * al `FOR UPDATE` de un archivado en curso y lee el valor commiteado:
+   * inexistente o archivado → 404, como el pre-chequeo. No bloquea a
+   * aceptar/proponer partidos (también `FOR SHARE`).
+   */
+  private async lockActiveTeamShared(tx: Tx, teamId: string): Promise<void> {
+    const [team] = await lockTeamsShared(tx, [teamId]);
+    if (!team || team.archived) {
+      throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+    }
   }
 
   /**
