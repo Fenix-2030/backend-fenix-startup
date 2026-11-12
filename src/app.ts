@@ -6,6 +6,7 @@ import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
 import { comunasRouter } from './modules/comunas/routes';
 import { matchesRouter } from './modules/matches/routes';
+import { postsRouter } from './modules/posts/routes';
 import { teamsRouter } from './modules/teams/routes';
 import { usersRouter } from './modules/users/routes';
 import { venuesRouter } from './modules/venues/routes';
@@ -188,6 +189,9 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   // Wire-contract SCRUM-17: partidos (match-path), montado bajo /api.
   app.use('/api/matches', matchesRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // Contrato del Muro (SCRUM-170, épica SCRUM-169): publicaciones, montado bajo /api.
+  app.use('/api/posts', postsRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Handler 404 genérico: responde JSON consistente en rutas inexistentes.
   app.use((_req, res) => {

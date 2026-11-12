@@ -9,22 +9,26 @@ datasource db {
 }
 
 model User {
-  id                 String       @id @default(cuid())
-  email              String       @unique
+  id                 String        @id @default(cuid())
+  email              String        @unique
   /// null = la cuenta entra solo con Google (SCRUM-14).
   passwordHash       String?
   nombre             String
-  createdAt          DateTime     @default(now())
+  createdAt          DateTime      @default(now())
   /// `sub` estable de Google; único. null = sin Google vinculado.
-  googleSub          String?      @unique
+  googleSub          String?       @unique
   /// Refresh tokens emitidos antes de este instante dejan de valer (al vincular Google).
   sessionsValidAfter DateTime?
   teams              TeamMember[]
   venues             Venue[]
-  matches            Match[]      @relation("MatchOwner")
+  matches            Match[]       @relation("MatchOwner")
   /// SCRUM-19: partidos que este usuario canceló (registro de cancelación).
-  cancelledMatches   Match[]      @relation("MatchCancelledBy")
+  cancelledMatches   Match[]       @relation("MatchCancelledBy")
   comunas            UserComuna[]
+  /// SCRUM-170: muro (publicaciones, comentarios y "¡Vamos!").
+  posts              Post[]
+  postComments       PostComment[]
+  postCheers         PostCheer[]
 
   @@map("users")
 }
@@ -40,6 +44,7 @@ model Team {
   members    TeamMember[]
   matchTeams MatchTeam[]
   comunas    TeamComuna[]
+  posts      Post[]
 }
 
 model TeamMember {
@@ -116,6 +121,7 @@ model Match {
   cancelledBy      User?       @relation("MatchCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
   /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
   lateCancellation Boolean     @default(false)
+  posts            Post[]
 
   @@index([venueId])
   @@index([ownerId])
@@ -162,6 +168,7 @@ model Comuna {
   users  UserComuna[]
   teams  TeamComuna[]
   venues Venue[]
+  posts  Post[]
 
   @@map("comunas")
 }
@@ -190,4 +197,62 @@ model TeamComuna {
   @@id([teamId, comunaId])
   @@index([comunaId])
   @@map("team_comunas")
+}
+
+// SCRUM-170 (épica SCRUM-169, Muro): publicaciones. Cada una va a UNA comuna o a
+// UN equipo. `audienceType` es token wire ("comuna" | "team") sin enum de Prisma
+// (patrón del proyecto). Prisma no modela CHECK: la migración
+// 20261112210000_muro_posts crea "posts_audience_check" (exactamente uno de
+// comunaId/teamId, coherente con audienceType) y "posts_body_not_blank".
+// FKs: autor CASCADE; comuna RESTRICT (catálogo); equipo CASCADE (los equipos
+// se archivan, no se borran); partido SET NULL (los partidos tampoco se borran).
+model Post {
+  id           String        @id @default(cuid())
+  authorId     String
+  author       User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body         String        @db.VarChar(500)
+  audienceType String // "comuna" | "team" (CHECK en la base)
+  comunaId     String?
+  comuna       Comuna?       @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  teamId       String?
+  team         Team?         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId      String?
+  match        Match?        @relation(fields: [matchId], references: [id], onDelete: SetNull)
+  createdAt    DateTime      @default(now())
+  comments     PostComment[]
+  cheers       PostCheer[]
+
+  // Feed por cursor (createdAt desc, id desc) filtrado por comuna o por equipo.
+  @@index([comunaId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([teamId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([authorId])
+  @@map("posts")
+}
+
+// SCRUM-170: comentarios (los usa SCRUM-171; la tabla se crea ya para que esa
+// tarjeta no necesite migración). Listado por (postId, createdAt asc, id asc).
+model PostComment {
+  id        String   @id @default(cuid())
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body      String   @db.VarChar(300)
+  createdAt DateTime @default(now())
+
+  @@index([postId, createdAt, id])
+  @@map("post_comments")
+}
+
+// SCRUM-170: "¡Vamos!" (SCRUM-171). PK compuesta = un cheer por usuario y post:
+// la base garantiza la idempotencia.
+model PostCheer {
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([postId, userId])
+  @@map("post_cheers")
 }

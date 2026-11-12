@@ -6,6 +6,8 @@
  */
 export interface FieldError {
   field: string;
+  /** SCRUM-170: código estable para el frontend (p. ej. `OFFENSIVE_CONTENT`). Opcional. */
+  code?: string;
   message: string;
 }
 

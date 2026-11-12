@@ -187,6 +187,30 @@ function memberMatches(
   );
 }
 
+/**
+ * SCRUM-170: delegates del Muro (post, postComment, postCheer) y
+ * `userComuna.count` NO se emulan en memoria: sus consultas (OR de visibilidad,
+ * cursor, `_count`, selects filtrados) se prueban contra Postgres real en
+ * tests/integration/posts*.int.test.ts. Los tests unitarios los stubbean con
+ * `jest.spyOn`; sin stub LANZAN (fail-closed).
+ */
+type SpyOnlyMethod = (...args: unknown[]) => Promise<never>;
+type SpyOnlyDelegate = Record<
+  'findMany' | 'findFirst' | 'findUnique' | 'create' | 'count' | 'deleteMany' | 'createMany' | 'upsert',
+  SpyOnlyMethod
+>;
+
+function spyOnlyMethod(name: string): SpyOnlyMethod {
+  return async () => {
+    throw new Error(`prismaMock: ${name} no se emula; stubbéalo con jest.spyOn`);
+  };
+}
+
+function spyOnlyDelegate(model: string): SpyOnlyDelegate {
+  const methods = ['findMany', 'findFirst', 'findUnique', 'create', 'count', 'deleteMany', 'createMany', 'upsert'] as const;
+  return Object.fromEntries(methods.map((m) => [m, spyOnlyMethod(`${model}.${m}`)])) as SpyOnlyDelegate;
+}
+
 interface MockClient {
   user: {
     create(args: {
@@ -313,6 +337,7 @@ interface MockClient {
     }): Promise<(StoredUserComuna & { comuna?: StoredComuna | null })[]>;
     createMany(args: { data: StoredUserComuna[] }): Promise<{ count: number }>;
     deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
+    count(args: { where: Record<string, unknown> }): Promise<number>;
   };
   teamComuna: {
     findMany(args: {
@@ -322,6 +347,9 @@ interface MockClient {
     createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }>;
     deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
   };
+  post: SpyOnlyDelegate;
+  postComment: SpyOnlyDelegate;
+  postCheer: SpyOnlyDelegate;
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
   $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
@@ -1214,6 +1242,7 @@ const prisma: MockClient = {
         'userComuna',
       );
     },
+    count: spyOnlyMethod('userComuna.count'),
   },
 
   teamComuna: {
@@ -1243,6 +1272,10 @@ const prisma: MockClient = {
       );
     },
   },
+
+  post: spyOnlyDelegate('post'),
+  postComment: spyOnlyDelegate('postComment'),
+  postCheer: spyOnlyDelegate('postCheer'),
 
   async $disconnect(): Promise<void> {},
 
