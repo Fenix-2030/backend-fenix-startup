@@ -1,6 +1,7 @@
 import type { FieldError } from '../../utils/httpError';
 import { rejectUnknownQuery } from '../../utils/queryParams';
 import { clock } from '../../utils/clock';
+import { santiagoMinutesOfDay } from '../../utils/santiagoDate';
 import { DAY_MS, MAX_DATE_HORIZON_DAYS } from '../../utils/validation';
 import { SPORTS, type Sport } from '../teams/validation';
 
@@ -81,6 +82,11 @@ export const END_AT_ERROR = 'endAt debe ser una fecha ISO 8601 posterior a start
 /** SCRUM-24 (R3): bloques horarios. */
 export const BLOCK_START_ERROR = 'El partido debe empezar en punto o y media (por ejemplo 19:00 o 19:30)';
 export const BLOCK_DURATION_ERROR = 'La duración debe ser de 60, 90 o 120 minutos';
+/** SCRUM-166: texto exacto del contrato (el frontend lo compara literalmente). */
+export const START_AT_WINDOW_ERROR = 'El partido debe empezar entre las 08:00 y las 23:00 (hora de Chile)';
+/** SCRUM-166: ventana de inicio en hora de Chile, en minutos desde las 00:00 (ambos extremos inclusive). */
+export const START_WINDOW_FIRST_MINUTE = 8 * 60;
+export const START_WINDOW_LAST_MINUTE = 23 * 60;
 /** Duraciones admitidas en minutos (SCRUM-24, R3). */
 export const BLOCK_DURATIONS_MINUTES: readonly number[] = [60, 90, 120];
 export const STATUS_QUERY_ERROR =
@@ -153,6 +159,17 @@ function isBlockStart(startAt: Date): boolean {
   return (minutes === 0 || minutes === 30) && startAt.getUTCSeconds() === 0 && startAt.getUTCMilliseconds() === 0;
 }
 
+/**
+ * SCRUM-166: el inicio, leído en America/Santiago, cae entre las 08:00 y las
+ * 23:00 inclusive. Solo `startAt`: `endAt` puede cruzar la medianoche. Si en el
+ * futuro se agrega edición o reprogramación de partidos, debe reutilizar esta
+ * misma validación.
+ */
+export function isWithinStartWindow(startAt: Date): boolean {
+  const minutes = santiagoMinutesOfDay(startAt);
+  return minutes >= START_WINDOW_FIRST_MINUTE && minutes <= START_WINDOW_LAST_MINUTE;
+}
+
 function isBlockDuration(startAt: Date, endAt: Date): boolean {
   return BLOCK_DURATIONS_MINUTES.some((minutes) => endAt.getTime() - startAt.getTime() === minutes * 60_000);
 }
@@ -162,6 +179,8 @@ function isBlockDuration(startAt: Date, endAt: Date): boolean {
  * fue reemplazado por `proposerTeamId` + `rivalTeamId`: si llega → 400.
  * `now` es inyectable para tests deterministas (regla dependiente del reloj).
  * SCRUM-93: `startAt` ≤ now + MAX_DATE_HORIZON_DAYS (límite inclusivo).
+ * SCRUM-166: `startAt` entre 08:00 y 23:00 en hora de Chile. Precedencia de
+ * startAt (un solo error): START_AT_ERROR → HORIZON → BLOCK_START → WINDOW.
  */
 export function validateCreateMatch(
   body: unknown,
@@ -195,6 +214,9 @@ export function validateCreateMatch(
   } else if (!isBlockStart(startAt)) {
     // SCRUM-24: el error de bloque solo si la fecha ya es válida y futura.
     errors.push({ field: 'startAt', message: BLOCK_START_ERROR });
+  } else if (!isWithinStartWindow(startAt)) {
+    // SCRUM-166: la ventana solo si startAt ya es válido, futuro, dentro del horizonte y en :00/:30.
+    errors.push({ field: 'startAt', message: START_AT_WINDOW_ERROR });
   }
   if (endAt === null || (startAt !== null && endAt.getTime() <= startAt.getTime())) {
     errors.push({ field: 'endAt', message: END_AT_ERROR });
