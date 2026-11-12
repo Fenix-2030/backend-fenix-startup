@@ -2,8 +2,24 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/httpError';
 import { containsOffensiveContent } from './profanity';
-import { postViewSelect, toPostView, canDeletePost, type PostView } from './serialization';
-import { encodeCursor, type CreatePostInput, type FeedCursor, type FeedQuery } from './validation';
+import {
+  canDeleteComment,
+  canDeletePost,
+  commentViewSelect,
+  postViewSelect,
+  toCommentView,
+  toPostView,
+  type CommentView,
+  type PostView,
+} from './serialization';
+import {
+  encodeCursor,
+  type CreateCommentInput,
+  type CreatePostInput,
+  type FeedCursor,
+  type FeedQuery,
+  type PageQuery,
+} from './validation';
 
 /** Texto EXACTO del contrato (el frontend lo muestra tal cual). */
 export const OFFENSIVE_CONTENT_MESSAGE =
@@ -14,6 +30,8 @@ export const NOT_IN_AUDIENCE_MESSAGE = 'Solo puedes publicar en tus comunas o en
 export const POST_NOT_FOUND_MESSAGE = 'Publicación no encontrada';
 export const MATCH_NOT_FOUND_MESSAGE = 'Partido no encontrado';
 export const CANNOT_DELETE_POST_MESSAGE = 'Solo el autor o el capitán del equipo pueden borrar esta publicación';
+export const COMMENT_NOT_FOUND_MESSAGE = 'Comentario no encontrado';
+export const CANNOT_DELETE_COMMENT_MESSAGE = 'Solo el autor del comentario o de la publicación pueden borrarlo';
 
 /** 422 OFFENSIVE_CONTENT del contrato. No dice qué palabra gatilló el bloqueo. */
 export function assertNotOffensive(text: string): void {
@@ -34,6 +52,21 @@ export interface FeedPage {
   nextCursor: string | null;
 }
 
+export interface CommentsPage {
+  items: CommentView[];
+  nextCursor: string | null;
+}
+
+export interface CheerState {
+  cheersCount: number;
+  cheeredByMe: boolean;
+}
+
+/** P2003 = violación de FK: la publicación se borró entre la lectura y la escritura. */
+function isForeignKeyViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2003';
+}
+
 /**
  * Regla ÚNICA de visibilidad del contrato, como `where` de Prisma: el post es
  * de una comuna del usuario o de un equipo del que es miembro. Las listas
@@ -49,6 +82,16 @@ export function visibilityWhere(audience: Audience, filter: FeedQuery['filter'] 
     return byComuna;
   }
   return { OR: [byComuna, byTeam] };
+}
+
+/** SCRUM-171: posición estrictamente posterior al cursor en el orden (createdAt asc, id asc). */
+export function afterCommentCursorWhere(cursor: FeedCursor): Prisma.PostCommentWhereInput {
+  return {
+    OR: [
+      { createdAt: { gt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+    ],
+  };
 }
 
 /** Posición estrictamente posterior al cursor en el orden (createdAt desc, id desc). */
@@ -132,6 +175,93 @@ export class PostsService {
     if (count === 0) {
       // Otro request lo borró entre la lectura y el delete.
       throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
+    }
+  }
+
+  /**
+   * SCRUM-171: la publicación si es VISIBLE para el usuario (misma regla que el
+   * feed); si no, 404 (nunca 403) para todas las rutas /:postId/….
+   */
+  async visiblePost(userId: string, postId: string): Promise<{ id: string; authorId: string }> {
+    const audience = await this.audienceOf(userId);
+    const post = await prisma.post.findFirst({
+      where: { AND: [{ id: postId }, visibilityWhere(audience)] },
+      select: { id: true, authorId: true },
+    });
+    if (!post) {
+      throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
+    }
+    return post;
+  }
+
+  /** PUT /:postId/cheer — idempotente: la PK (postId, userId) + skipDuplicates absorben repetidos y carreras. */
+  async cheer(userId: string, postId: string): Promise<CheerState> {
+    await this.visiblePost(userId, postId);
+    try {
+      await prisma.postCheer.createMany({ data: [{ postId, userId }], skipDuplicates: true });
+    } catch (err) {
+      if (isForeignKeyViolation(err)) {
+        throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
+      }
+      throw err;
+    }
+    return { cheersCount: await prisma.postCheer.count({ where: { postId } }), cheeredByMe: true };
+  }
+
+  /** DELETE /:postId/cheer — idempotente: borrar algo que no existe deja count 0 y responde igual. */
+  async uncheer(userId: string, postId: string): Promise<CheerState> {
+    await this.visiblePost(userId, postId);
+    await prisma.postCheer.deleteMany({ where: { postId, userId } });
+    return { cheersCount: await prisma.postCheer.count({ where: { postId } }), cheeredByMe: false };
+  }
+
+  async listComments(userId: string, postId: string, query: PageQuery): Promise<CommentsPage> {
+    const post = await this.visiblePost(userId, postId);
+    const where: Prisma.PostCommentWhereInput = query.cursor
+      ? { AND: [{ postId }, afterCommentCursorWhere(query.cursor)] }
+      : { postId };
+    const rows = await prisma.postComment.findMany({
+      where,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: query.limit + 1,
+      select: commentViewSelect,
+    });
+    const page = rows.slice(0, query.limit);
+    const last = page[page.length - 1];
+    const nextCursor = rows.length > query.limit && last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : null;
+    return { items: page.map((row) => toCommentView(row, post.authorId, userId)), nextCursor };
+  }
+
+  async createComment(userId: string, postId: string, input: CreateCommentInput): Promise<CommentView> {
+    assertNotOffensive(input.body);
+    const post = await this.visiblePost(userId, postId);
+    try {
+      const row = await prisma.postComment.create({
+        data: { postId, authorId: userId, body: input.body },
+        select: commentViewSelect,
+      });
+      return toCommentView(row, post.authorId, userId);
+    } catch (err) {
+      if (isForeignKeyViolation(err)) {
+        throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
+      }
+      throw err;
+    }
+  }
+
+  /** Borra el autor del comentario o el autor de la publicación; comentario de otro post → 404. */
+  async removeComment(userId: string, postId: string, commentId: string): Promise<void> {
+    const post = await this.visiblePost(userId, postId);
+    const comment = await prisma.postComment.findFirst({ where: { id: commentId, postId }, select: { authorId: true } });
+    if (!comment) {
+      throw new ApiError(404, COMMENT_NOT_FOUND_MESSAGE);
+    }
+    if (!canDeleteComment(comment, post.authorId, userId)) {
+      throw new ApiError(403, CANNOT_DELETE_COMMENT_MESSAGE);
+    }
+    const { count } = await prisma.postComment.deleteMany({ where: { id: commentId, postId } });
+    if (count === 0) {
+      throw new ApiError(404, COMMENT_NOT_FOUND_MESSAGE);
     }
   }
 

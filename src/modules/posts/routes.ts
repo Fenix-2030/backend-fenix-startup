@@ -5,15 +5,26 @@ import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { parseIdParam } from '../../utils/validation';
 import { PostsService } from './service';
-import { ID_PATTERN, validateCreatePost, validateFeedQuery } from './validation';
+import {
+  ID_PATTERN,
+  validateCommentsQuery,
+  validateCreateComment,
+  validateCreatePost,
+  validateFeedQuery,
+} from './validation';
 
 const POST_INVALID_MESSAGE = 'Datos de publicación inválidos';
 const FEED_QUERY_INVALID_MESSAGE = 'Parámetros del muro inválidos';
 const INVALID_POST_ID_MESSAGE = 'El id de la publicación es inválido';
+const INVALID_COMMENT_ID_MESSAGE = 'El id del comentario es inválido';
+const COMMENT_INVALID_MESSAGE = 'Datos de comentario inválidos';
+const COMMENTS_QUERY_INVALID_MESSAGE = 'Parámetros de comentarios inválidos';
 
 export const POSTS_RATE_LIMIT_WINDOW_MS = 60_000;
 /** Contrato: crear publicación 10/min por usuario. */
 export const CREATE_POST_RATE_LIMIT = 10;
+/** Contrato: comentar 20/min por usuario (SCRUM-171). */
+export const CREATE_COMMENT_RATE_LIMIT = 20;
 export const POSTS_RATE_LIMIT_MESSAGE = 'Vas muy rápido. Espera un minuto y vuelve a intentarlo.';
 
 export interface PostsRouterOptions {
@@ -50,7 +61,7 @@ export function createUserRateLimiter(limit: number) {
 }
 
 /**
- * Muro (SCRUM-170, contrato congelado de la épica SCRUM-169). Montado en
+ * Muro (SCRUM-170 publicaciones, SCRUM-171 cheers y comentarios; contrato congelado de la épica SCRUM-169). Montado en
  * /api/posts. TODOS los endpoints requieren access token (Bearer): igual que
  * /api/teams, no hay cookie de sesión en estas rutas, así que no aplica CSRF
  * por cookie. Envelope `{ status: 'success', data }` / `{ status: 'error', … }`.
@@ -59,6 +70,7 @@ export function postsRouter(options: PostsRouterOptions): Router {
   const router = Router();
   const service = new PostsService();
   const createPostLimiter = createUserRateLimiter(CREATE_POST_RATE_LIMIT);
+  const createCommentLimiter = createUserRateLimiter(CREATE_COMMENT_RATE_LIMIT);
 
   router.use(requireAuth(options.jwtSecret));
 
@@ -86,6 +98,50 @@ export function postsRouter(options: PostsRouterOptions): Router {
   router.delete('/:postId', asyncHandler(async (req: Request, res: Response) => {
     const postId = parsePostId(req.params.postId);
     await service.remove(authenticatedUserId(req), postId);
+    res.status(204).end();
+  }));
+
+  // SCRUM-171 · PUT /api/posts/:postId/cheer → 200 { cheersCount, cheeredByMe: true } (idempotente)
+  router.put('/:postId/cheer', asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const state = await service.cheer(authenticatedUserId(req), postId);
+    res.status(200).json({ status: 'success', data: state });
+  }));
+
+  // SCRUM-171 · DELETE /api/posts/:postId/cheer → 200 { cheersCount, cheeredByMe: false } (idempotente)
+  router.delete('/:postId/cheer', asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const state = await service.uncheer(authenticatedUserId(req), postId);
+    res.status(200).json({ status: 'success', data: state });
+  }));
+
+  // SCRUM-171 · GET /api/posts/:postId/comments?limit=&cursor= → 200 { items: CommentView[], nextCursor } (asc)
+  router.get('/:postId/comments', asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const { errors, value } = validateCommentsQuery(req.query);
+    if (value === null) {
+      throw new ApiError(400, COMMENTS_QUERY_INVALID_MESSAGE, errors);
+    }
+    const page = await service.listComments(authenticatedUserId(req), postId, value);
+    res.status(200).json({ status: 'success', data: page });
+  }));
+
+  // SCRUM-171 · POST /api/posts/:postId/comments → 201 CommentView
+  router.post('/:postId/comments', createCommentLimiter, asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const { errors, value } = validateCreateComment(req.body);
+    if (value === null) {
+      throw new ApiError(400, COMMENT_INVALID_MESSAGE, errors);
+    }
+    const comment = await service.createComment(authenticatedUserId(req), postId, value);
+    res.status(201).json({ status: 'success', data: comment });
+  }));
+
+  // SCRUM-171 · DELETE /api/posts/:postId/comments/:commentId → 204
+  router.delete('/:postId/comments/:commentId', asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const commentId = parseIdParam(req.params.commentId, ID_PATTERN, INVALID_COMMENT_ID_MESSAGE);
+    await service.removeComment(authenticatedUserId(req), postId, commentId);
     res.status(204).end();
   }));
 

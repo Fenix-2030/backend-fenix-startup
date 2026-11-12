@@ -16,6 +16,8 @@ export const AUDIENCE_TYPES: readonly AudienceType[] = ['comuna', 'team'];
 export const FEED_FILTERS: readonly FeedFilter[] = ['all', 'team', 'comunas'];
 
 export const POST_BODY_MAX_LENGTH = 500;
+/** SCRUM-171: comentarios 1..300 (contrato). */
+export const COMMENT_BODY_MAX_LENGTH = 300;
 export const DEFAULT_FEED_LIMIT = 20;
 export const MAX_FEED_LIMIT = 50;
 
@@ -29,6 +31,7 @@ const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export const UNKNOWN_FIELD_ERROR = 'Campo no reconocido';
 export const BODY_ERROR = `El texto debe tener entre 1 y ${POST_BODY_MAX_LENGTH} caracteres`;
+export const COMMENT_BODY_ERROR = `El comentario debe tener entre 1 y ${COMMENT_BODY_MAX_LENGTH} caracteres`;
 export const AUDIENCE_ERROR = 'audience debe ser { type: "comuna" | "team", id }';
 export const AUDIENCE_TYPE_ERROR = 'audience.type debe ser "comuna" o "team"';
 export const AUDIENCE_ID_ERROR = 'audience.id es inválido';
@@ -193,4 +196,31 @@ export function validateFeedQuery(query: unknown): ValidationResult<FeedQuery> {
     return { errors, value: null };
   }
   return { errors: [], value: { filter, ...page.value } };
+}
+
+export interface CreateCommentInput {
+  body: string;
+}
+
+/** SCRUM-171 · POST /api/posts/:postId/comments body { body: string 1..300 }; claves desconocidas → 400. */
+export function validateCreateComment(body: unknown): ValidationResult<CreateCommentInput> {
+  if (!isPlainObject(body)) {
+    return { errors: [{ field: 'body', message: COMMENT_BODY_ERROR }], value: null };
+  }
+  const errors = unknownKeys(body, ['body']);
+  const text = validateText(body.body, COMMENT_BODY_MAX_LENGTH, COMMENT_BODY_ERROR);
+  errors.push(...text.errors);
+  if (errors.length > 0 || text.value === null) {
+    return { errors, value: null };
+  }
+  return { errors: [], value: { body: text.value } };
+}
+
+/** SCRUM-171 · GET /api/posts/:postId/comments?limit=&cursor= (mismo cursor opaco que el feed). */
+export function validateCommentsQuery(query: unknown): ValidationResult<PageQuery> {
+  const shape = rejectUnknownQuery(query, ['limit', 'cursor']);
+  if (shape.length > 0) {
+    return { errors: shape, value: null };
+  }
+  return validatePageParams(asRecord(query));
 }
