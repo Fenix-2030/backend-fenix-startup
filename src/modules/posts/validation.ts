@@ -74,8 +74,31 @@ function unknownKeys(record: Record<string, unknown>, allowed: readonly string[]
 }
 
 /**
+ * SCRUM-176: caracteres de control C0/C1 (incluye NUL, que Postgres rechaza con
+ * 22021 → 500) salvo tab, salto de línea y retorno de carro, que se aceptaban.
+ */
+const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
+/** SCRUM-176: overrides/embeddings (U+202A–U+202E) e isolates (U+2066–U+2069) bidi. */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/u;
+/**
+ * SCRUM-176: lo que no se ve. Espacios (`\s` incluye NBSP, U+2000–U+200A,
+ * U+3000…), formato (Cf: ZWSP, ZWJ, LRM/RLM, U+2060, U+FEFF…), marcas
+ * combinantes sueltas (Mn/Me, incluye selectores de variación) y rellenos que
+ * se dibujan en blanco (Hangul filler, braille en blanco).
+ */
+const INVISIBLE_CHARS = /[\s\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/** true si el texto tiene al menos un carácter que se dibuja. */
+export function hasVisibleChars(text: string): boolean {
+  return text.replace(INVISIBLE_CHARS, '').length > 0;
+}
+
+/**
  * Texto de publicación o comentario: string, trim, 1..max caracteres. El largo
  * se cuenta en code points (como `varchar(n)` de Postgres), no en UTF-16.
+ * SCRUM-176: rechaza también controles C0/C1 (NUL incluido), controles bidi y
+ * textos sin ningún carácter visible. Los caracteres de formato DENTRO de un
+ * texto visible (ZWJ de un emoji compuesto, LRM) se aceptan y cuentan.
  */
 export function validateText(raw: unknown, max: number, message: string): { errors: FieldError[]; value: string | null } {
   if (typeof raw !== 'string') {
@@ -83,7 +106,7 @@ export function validateText(raw: unknown, max: number, message: string): { erro
   }
   const text = raw.trim();
   const length = Array.from(text).length;
-  if (length < 1 || length > max) {
+  if (length < 1 || length > max || CONTROL_CHARS.test(text) || BIDI_CONTROLS.test(text) || !hasVisibleChars(text)) {
     return { errors: [{ field: 'body', message }], value: null };
   }
   return { errors: [], value: text };

@@ -29,6 +29,14 @@ describe('createApp', () => {
     expect(res.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
   });
 
+  it('SCRUM-176: NUL en una clave o string del body JSON responde 400 con el envelope de JSON inválido', async () => {
+    for (const raw of ['{"name":"a\\u0000b"}', '{"a\\u0000":1}', '{"x":["ok",{"y":"\\u0000"}]}']) {
+      const res = await request(app).post('/api/health').set('Content-Type', 'application/json').send(raw);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+    }
+  });
+
   it('body que excede el límite responde 413 JSON con mensaje fijo', async () => {
     const res = await request(app)
       .post('/api/health')

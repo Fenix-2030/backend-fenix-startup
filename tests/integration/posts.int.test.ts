@@ -331,6 +331,57 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
     expect(await prisma.post.findUnique({ where: { id: teamPost } })).toBeNull();
   });
 
+  describe('SCRUM-176: textos invisibles, bidi y NUL', () => {
+    const audience = { type: 'comuna', id: 'nunoa' };
+
+    it('AC1–AC3: solo ZWSP, ZWSP+espacios, solo RLO, RLO dentro de texto y NUL → 400 sin fila', async () => {
+      for (const body of ['\u200B', ' \u200B \u200B ', '\u202E', 'hola \u202Emundo', '\u2067x\u2069']) {
+        const res = await post(world.proposer, { body, audience });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+      }
+      // NUL lo corta el parser JSON global (slice B) antes de la validación del módulo.
+      const nul = await post(world.proposer, { body: 'hola\u0000mundo', audience });
+      expect(nul.status).toBe(400);
+      expect(nul.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+      expect(await prisma.post.count()).toBe(0);
+    });
+
+    it('AC5: emojis, tildes/ñ, emoji con ZWJ y saltos de línea siguen publicándose (201)', async () => {
+      const texts = [
+        '¿Alguien para una pichanga? 😀',
+        'Ñuñoa: partido el sábado, ¡vengan con canilleras!',
+        'Familia futbolera 👨\u200D👩\u200D👧',
+        'Línea 1\nLínea 2\r\nLínea 3',
+      ];
+      for (const body of texts) {
+        const res = await post(world.proposer, { body, audience });
+        expect(res.status).toBe(201);
+        expect(res.body.data.body).toBe(body);
+      }
+      const stored = await prisma.post.findMany({ select: { body: true } });
+      expect(stored.map((row) => row.body).sort()).toEqual([...texts].sort());
+    });
+
+    it('AC6 (slice B): NUL en un string de otro endpoint (/api/teams name) → 400, no 500; sin NUL → 201', async () => {
+      const before = await prisma.team.count();
+      const bad = await request(app)
+        .post('/api/teams')
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los\u0000Cracks', sport: 'futbol' });
+      expect(bad.status).toBe(400);
+      expect(bad.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+      expect(await prisma.team.count()).toBe(before);
+
+      const ok = await request(app)
+        .post('/api/teams')
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los Cracks', sport: 'futbol' });
+      expect(ok.status).toBe(201);
+      expect(await prisma.team.count()).toBe(before + 1);
+    });
+  });
+
   it('índices del contrato existen', async () => {
     const rows = await prisma.$queryRaw<{ indexname: string; indexdef: string }[]>`
       SELECT indexname, indexdef FROM pg_indexes
