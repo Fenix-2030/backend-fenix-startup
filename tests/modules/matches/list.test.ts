@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { buildListWhere } from '../../../src/modules/matches/service';
 import {
   bearer,
   createTestApp,
@@ -144,6 +145,77 @@ describe('GET /api/matches — listado y bandeja paginados (SCRUM-39, AC-16..AC-
     expect(res.body.status).toBe('error');
     expect(res.body.message).toBe('Parámetros de búsqueda inválidos');
     expect(res.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ field })]));
+  });
+
+  it.each([
+    '2026-02-30T10:00:00Z',
+    'ayer',
+    '2030-02-01T18:00Z',
+  ])('SCRUM-175: from=%s → 400 con errors[from] y sin consultar la base', async (from) => {
+    const findMany = jest.spyOn(mockPrisma.match, 'findMany');
+    const count = jest.spyOn(mockPrisma.match, 'count');
+
+    const res = await list(actors.rivalCaptain, `?from=${encodeURIComponent(from)}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toEqual([{ field: 'from', message: 'from debe ser una fecha ISO 8601' }]);
+    expect(findMany).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
+    findMany.mockRestore();
+    count.mockRestore();
+  });
+
+  it.each(['from=a&from=b', 'from[x]=1'])('SCRUM-175: %s → 400 en from sin consultar la base', async (qs) => {
+    const findMany = jest.spyOn(mockPrisma.match, 'findMany');
+
+    const res = await list(actors.rivalCaptain, `?${qs}`);
+
+    expect(res.status).toBe(400);
+    expect((res.body.errors as { field: string }[]).map((e) => e.field)).toEqual(['from']);
+    expect(findMany).not.toHaveBeenCalled();
+    findMany.mockRestore();
+  });
+
+  it('SCRUM-175: from filtra startAt >= from (inclusivo) en el where de findMany y count, con status y scope', async () => {
+    const inbox = await seedInbox();
+    const findMany = jest.spyOn(mockPrisma.match, 'findMany');
+    const count = jest.spyOn(mockPrisma.match, 'count');
+
+    const res = await list(
+      actors.rivalCaptain,
+      '?scope=received&status=propuesto&from=2030-02-01T18:00:00Z&limit=5',
+    );
+
+    expect(res.status).toBe(200);
+    expect(ids(res.body)).toEqual([inbox.early, inbox.late]);
+    expect(res.body.data).toMatchObject({ total: 2, limit: 5, offset: 0 });
+    const where = findMany.mock.calls[0][0]?.where as { AND: unknown[] };
+    expect(where.AND).toContainEqual({ startAt: { gte: new Date('2030-02-01T18:00:00.000Z') } });
+    expect(where.AND).toContainEqual({ status: 'propuesto' });
+    expect(count).toHaveBeenCalledWith({ where });
+    findMany.mockRestore();
+    count.mockRestore();
+  });
+
+  it('SCRUM-175: from posterior al primero lo excluye; sin from el where no cambia', async () => {
+    const inbox = await seedInbox();
+
+    const after = await list(actors.rivalCaptain, '?scope=received&from=2030-02-01T18:00:01Z');
+    const without = await list(actors.rivalCaptain, '?scope=received');
+
+    expect(ids(after.body)).toEqual([inbox.late]);
+    expect(after.body.data.total).toBe(1);
+    expect(ids(without.body)).toEqual([inbox.confirmed, inbox.early, inbox.late]);
+  });
+
+  it('SCRUM-175: sin from, el where es el mismo de siempre (sin AND ni startAt)', () => {
+    expect(buildListWhere('u1', { scope: 'sent', status: null })).toEqual({ ownerId: 'u1' });
+    expect(buildListWhere('u1', { scope: 'sent', status: 'confirmado' })).toEqual({
+      AND: [{ ownerId: 'u1' }, { status: 'confirmado' }],
+    });
+    expect(buildListWhere('u1', { scope: 'sent', status: null, from: new Date('2030-01-01T00:00:00.000Z') })).toEqual({
+      AND: [{ ownerId: 'u1' }, { startAt: { gte: new Date('2030-01-01T00:00:00.000Z') } }],
+    });
   });
 
   it('AC-17: limit=50 y status=rechazado son válidos', async () => {

@@ -491,12 +491,14 @@ function matchScalar(value: unknown, cond: unknown): boolean {
     if (keys.length === 1 && keys[0] === 'not') {
       return value !== (cond as { not: unknown }).not;
     }
-    if (keys.length === 1 && (keys[0] === 'gt' || keys[0] === 'lt') && value instanceof Date) {
-      const bound = (cond as { gt?: unknown; lt?: unknown })[keys[0]];
+    if (keys.length === 1 && (keys[0] === 'gt' || keys[0] === 'gte' || keys[0] === 'lt') && value instanceof Date) {
+      const bound = (cond as Record<string, unknown>)[keys[0]];
       if (!(bound instanceof Date)) {
-        throw new Error('prismaMock: gt/lt solo soporta Date');
+        throw new Error('prismaMock: gt/gte/lt solo soporta Date');
       }
-      return keys[0] === 'gt' ? value.getTime() > bound.getTime() : value.getTime() < bound.getTime();
+      if (keys[0] === 'gt') return value.getTime() > bound.getTime();
+      if (keys[0] === 'gte') return value.getTime() >= bound.getTime();
+      return value.getTime() < bound.getTime();
     }
     throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
   }
@@ -551,7 +553,7 @@ function matchMatchTeamFilter(link: StoredMatchTeam, filter: Record<string, unkn
 
 /**
  * Emula el `where` de match (findMany/findFirst/count/updateMany): id, ownerId,
- * status, venueId (igualdad o `in`), startAt/endAt (`gt`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
+ * status, venueId (igualdad o `in`), startAt/endAt (`gt`/`gte`/`lt`), AND/OR y `teams.some`. Filtro desconocido → lanza.
  */
 function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): boolean {
   for (const [key, cond] of Object.entries(where)) {

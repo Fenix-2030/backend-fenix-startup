@@ -50,6 +50,8 @@ export interface CreateMatchInput {
 export interface ListMatchesQuery {
   scope: MatchListScope;
   status: MatchStatus | null;
+  /** SCRUM-175: si viene, solo partidos con `startAt >= from` (ausente = sin filtro). */
+  from?: Date;
   limit: number;
   offset: number;
 }
@@ -93,6 +95,8 @@ export const STATUS_QUERY_ERROR =
   'El status debe ser "propuesto", "confirmado", "rechazado" o "cancelado"';
 export const SCOPE_QUERY_ERROR = 'El scope debe ser "all", "received" o "sent"';
 export const LIMIT_QUERY_ERROR = `El limit debe ser un entero entre 1 y ${MAX_LIST_LIMIT}`;
+/** SCRUM-175: texto exacto del contrato (el frontend lo consume en SCRUM-180). */
+export const FROM_QUERY_ERROR = 'from debe ser una fecha ISO 8601';
 export const OFFSET_QUERY_ERROR = 'El offset debe ser un entero mayor o igual a 0';
 
 function asRecord(body: unknown): Record<string, unknown> {
@@ -265,11 +269,12 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
 }
 
 /** SCRUM-97: únicos params aceptados por GET /matches. */
-export const LIST_MATCHES_QUERY_PARAMS = ['scope', 'status', 'limit', 'offset'] as const;
+export const LIST_MATCHES_QUERY_PARAMS = ['scope', 'status', 'from', 'limit', 'offset'] as const;
 
 /**
  * Query de GET /matches (SCRUM-39 §7): `scope` (all|received|sent, default
- * all), `status` (enum completo, opcional), `limit` (1..50, default 20) y
+ * all), `status` (enum completo, opcional), `from` (ISO 8601 estricto, opcional,
+ * SCRUM-175: filtra `startAt >= from`), `limit` (1..50, default 20) y
  * `offset` (≥0, default 0). Cualquier valor inválido (incluido un param
  * repetido, que Express entrega como array) → 400 con errors[] por campo.
  */
@@ -300,6 +305,16 @@ export function validateListMatchesQuery(query: unknown): ValidationResult<ListM
     }
   }
 
+  let from: Date | undefined;
+  if (record.from !== undefined) {
+    const parsed = validateIsoDate(record.from);
+    if (parsed === null) {
+      errors.push({ field: 'from', message: FROM_QUERY_ERROR });
+    } else {
+      from = parsed;
+    }
+  }
+
   const limit = parseBoundedInt(record.limit, DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT);
   if (limit === null) {
     errors.push({ field: 'limit', message: LIMIT_QUERY_ERROR });
@@ -312,5 +327,5 @@ export function validateListMatchesQuery(query: unknown): ValidationResult<ListM
   if (errors.length > 0 || limit === null || offset === null) {
     return { errors, value: null };
   }
-  return { errors: [], value: { scope, status, limit, offset } };
+  return { errors: [], value: from === undefined ? { scope, status, limit, offset } : { scope, status, from, limit, offset } };
 }
