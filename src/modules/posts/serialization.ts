@@ -130,3 +130,39 @@ export function toPostView(row: PostRow, viewerId: string): PostView {
     canDelete: canDeletePost(row, viewerId),
   };
 }
+
+/**
+ * SCRUM-171 · `CommentView` del contrato: { id, body, createdAt, author: { id, nombre }, canDelete }.
+ * canDelete = autor del comentario o autor de la publicación. Nunca `email`.
+ */
+export interface CommentView {
+  id: string;
+  body: string;
+  createdAt: string;
+  author: { id: string; nombre: string };
+  canDelete: boolean;
+}
+
+export const commentViewSelect = {
+  id: true,
+  body: true,
+  createdAt: true,
+  authorId: true,
+  author: { select: { id: true, nombre: true } },
+} satisfies Prisma.PostCommentSelect;
+
+export type CommentRow = Prisma.PostCommentGetPayload<{ select: typeof commentViewSelect }>;
+
+export function canDeleteComment(comment: { authorId: string }, postAuthorId: string, viewerId: string): boolean {
+  return comment.authorId === viewerId || postAuthorId === viewerId;
+}
+
+export function toCommentView(row: CommentRow, postAuthorId: string, viewerId: string): CommentView {
+  return {
+    id: row.id,
+    body: row.body,
+    createdAt: row.createdAt.toISOString(),
+    author: { id: row.author.id, nombre: row.author.nombre },
+    canDelete: canDeleteComment(row, postAuthorId, viewerId),
+  };
+}
