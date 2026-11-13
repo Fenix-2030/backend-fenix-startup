@@ -3,6 +3,7 @@ import request from 'supertest';
 import { errorHandler } from '../../src/app';
 import { ApiError } from '../../src/utils/httpError';
 import {
+  INVALID_TEXT_MESSAGE,
   isVenueOverlapError,
   mapPrismaError,
   PG_POOL_CONNECT_TIMEOUT_MESSAGE,
@@ -319,5 +320,56 @@ describe('mapPrismaError: pool de pg agotado (SCRUM-109)', () => {
     const res = await request(app).get('/pool');
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+  });
+});
+
+/**
+ * SCRUM-176: U+0000 (u otro byte inválido en UTF8) en un texto → Postgres 22021.
+ * Forma medida contra PG17 con Prisma 7.10.1 + adapter-pg: P2039 (ORM y
+ * $transaction) y P2010 ($queryRaw); fijada en tests/integration/posts.int.test.ts.
+ */
+describe('mapPrismaError: texto con NUL / 22021 (SCRUM-176)', () => {
+  function nulError(code: string, originalCode: unknown): Error {
+    return Object.assign(new Error('Invalid `prisma.team.create()` invocation: Database error.'), {
+      name: 'PrismaClientKnownRequestError',
+      code,
+      meta: {
+        modelName: 'Team',
+        driverAdapterError: {
+          name: 'DriverAdapterError',
+          cause: { originalCode, kind: 'postgres', code: originalCode, message: 'invalid byte sequence for encoding "UTF8": 0x00' },
+        },
+      },
+    });
+  }
+
+  it.each([
+    ['P2039 (ORM)', 'P2039'],
+    ['P2010 ($queryRaw)', 'P2010'],
+  ])('%s + originalCode 22021 → ApiError 400 con mensaje fijo y sin errors', (_label, code) => {
+    const mapped = mapPrismaError(nulError(code, '22021'));
+    expect(mapped).toBeInstanceOf(ApiError);
+    expect(mapped?.status).toBe(400);
+    expect(mapped?.message).toBe(INVALID_TEXT_MESSAGE);
+    expect(mapped?.errors).toBeUndefined();
+  });
+
+  it.each([
+    ['otro código de Prisma con 22021', nulError('P2002', '22021')],
+    ['P2039 con otro SQLSTATE de la clase 22', nulError('P2039', '22001')],
+    ['P2039 con originalCode no string', nulError('P2039', 22021)],
+    ['Error genérico con el texto de Postgres', new Error('invalid byte sequence for encoding "UTF8": 0x00 22021')],
+  ])('%s → sin mapeo a 400', (_label, err) => {
+    expect(mapPrismaError(err)?.status).not.toBe(400);
+  });
+
+  it('el errorHandler responde 400 con el envelope estándar, sin detalles del driver', async () => {
+    const app = express();
+    app.post('/nul', (_req, _res, next) => next(nulError('P2039', '22021')));
+    app.use(errorHandler);
+    const res = await request(app).post('/nul');
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+    expect(JSON.stringify(res.body)).not.toMatch(/0x00|UTF8|22021/);
   });
 });

@@ -208,4 +208,30 @@ describeIntegration('Muro: cheers y comentarios (SCRUM-171, Postgres real)', () 
       prisma.postCheer.createMany({ data: [{ postId, userId: neighbor.id }], skipDuplicates: true }),
     ).rejects.toMatchObject({ code: 'P2003' });
   });
+  describe('SCRUM-176: comentarios invisibles, bidi y NUL', () => {
+    const comment = (body: string) =>
+      request(app).post(`/api/posts/${postId}/comments`).set('Authorization', as(neighbor)).send({ body });
+
+    it('AC4: solo ZWSP, ZWSP+espacios, solo RLO, RLO dentro de texto y NUL → 400 sin fila', async () => {
+      for (const body of ['\u200B', ' \u200B \u200B ', '\u202E', 'yo voy \u202Eno', '\uFEFF\u2060']) {
+        const res = await comment(body);
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+      }
+      const nul = await comment('yo\u0000voy');
+      expect(nul.status).toBe(400);
+      expect(nul.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+      expect(await prisma.postComment.count()).toBe(0);
+    });
+
+    it('AC5: emojis, tildes/ñ, emoji con ZWJ y saltos de línea siguen comentándose (201)', async () => {
+      const texts = ['¡Yo voy! 😀', 'Mañana en Ñuñoa, ¿sí?', 'Vamos 🏃\u200D♀️ rápido', 'Uno\nDos'];
+      for (const body of texts) {
+        const res = await comment(body);
+        expect(res.status).toBe(201);
+        expect(res.body.data.body).toBe(body);
+      }
+      expect(await prisma.postComment.count()).toBe(texts.length);
+    });
+  });
 });

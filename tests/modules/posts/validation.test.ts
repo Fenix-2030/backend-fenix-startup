@@ -2,6 +2,7 @@ import {
   AUDIENCE_ID_ERROR,
   AUDIENCE_TYPE_ERROR,
   BODY_ERROR,
+  COMMENT_BODY_ERROR,
   CURSOR_ERROR,
   FILTER_ERROR,
   LIMIT_ERROR,
@@ -9,8 +10,11 @@ import {
   UNKNOWN_FIELD_ERROR,
   decodeCursor,
   encodeCursor,
+  hasVisibleChars,
+  validateCreateComment,
   validateCreatePost,
   validateFeedQuery,
+  validateText,
 } from '../../../src/modules/posts/validation';
 
 const VALID = { body: 'hola', audience: { type: 'comuna', id: 'nunoa' } };
@@ -115,6 +119,56 @@ describe('posts/validation (SCRUM-170)', () => {
     it('param desconocido o repetido → 400', () => {
       expect(validateFeedQuery({ foo: '1' }).value).toBeNull();
       expect(validateFeedQuery({ limit: ['1', '2'] }).value).toBeNull();
+    });
+  });
+  describe('validateText: invisibles, bidi y controles (SCRUM-176)', () => {
+    const INVALID: Array<[string, string]> = [
+      ['solo ZWSP', '\u200B'],
+      ['ZWSP + espacios', '  \u200B \u200B  '],
+      ['solo ZWJ/ZWNJ/LRM/RLM', '\u200C\u200D\u200E\u200F'],
+      ['word joiner y BOM', '\u2060\uFEFF\u2060'],
+      ['NBSP e ideográfico', '\u00A0\u3000\u2007'],
+      ['Hangul filler y braille en blanco', '\u3164\u2800\u115F'],
+      ['marca combinante suelta', '\u0301\uFE0F'],
+      ['solo RLO', '\u202E'],
+      ['RLO dentro de texto normal', 'hola \u202Emundo'],
+      ['isolate bidi', 'equipo \u2067azul\u2069'],
+      ['NUL dentro de texto', 'hola\u0000mundo'],
+      ['solo NUL', '\u0000'],
+      ['control C0 (BEL)', 'hola\u0007'],
+      ['control C1 (NEL)', 'hola\u0085mundo'],
+      ['DEL', 'ho\u007Fla'],
+    ];
+
+    it.each(INVALID)('%s → error en body (posts y comentarios)', (_label, body) => {
+      expect(validateCreatePost({ ...VALID, body }).errors).toEqual([{ field: 'body', message: BODY_ERROR }]);
+      expect(validateCreateComment({ body }).errors).toEqual([{ field: 'body', message: COMMENT_BODY_ERROR }]);
+    });
+
+    const VALID_TEXTS: Array<[string, string]> = [
+      ['pregunta con emoji', '¿Alguien para una pichanga? 😀'],
+      ['tildes y ñ', 'Ñuñoa: partido el sábado a las 19:00, ¡vengan!'],
+      ['emoji compuesto con ZWJ', 'Familia futbolera 👨\u200D👩\u200D👧'],
+      ['saltos de línea, tab y CRLF', 'Línea 1\nLínea 2\r\nLínea 3\tfin'],
+      ['solo emojis', '⚽🏀'],
+      ['LRM dentro de texto visible', 'hola\u200E mundo'],
+      ['bandera (regional indicators)', '🇨🇱'],
+      ['tilde combinante (NFD)', 'Nun\u0303oa'],
+    ];
+
+    it.each(VALID_TEXTS)('%s → se acepta igual que antes', (_label, body) => {
+      expect(validateCreatePost({ ...VALID, body }).value?.body).toBe(body);
+      expect(validateCreateComment({ body }).value).toEqual({ body });
+    });
+
+    it('el largo sigue contando code points del texto recortado (ZWJ incluido)', () => {
+      expect(validateText('a\u200D'.repeat(150), 300, COMMENT_BODY_ERROR).value).not.toBeNull();
+      expect(validateText('a\u200D'.repeat(150) + 'a', 300, COMMENT_BODY_ERROR).value).toBeNull();
+    });
+
+    it('hasVisibleChars', () => {
+      expect(hasVisibleChars('\u200B \u00A0')).toBe(false);
+      expect(hasVisibleChars('\u200Bx')).toBe(true);
     });
   });
 });

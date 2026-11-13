@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { OFFENSIVE_CONTENT_MESSAGE } from '../../src/modules/posts/service';
+import { INVALID_TEXT_MESSAGE, mapPrismaError } from '../../src/utils/prismaErrors';
 import {
   bearerFor,
   createIntegrationApp,
@@ -329,6 +330,85 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
     expect((await prisma.post.findUniqueOrThrow({ where: { id: comunaPost.id } })).matchId).toBeNull();
     await prisma.team.delete({ where: { id: world.proposerTeamId } });
     expect(await prisma.post.findUnique({ where: { id: teamPost } })).toBeNull();
+  });
+
+  describe('SCRUM-176: textos invisibles, bidi y NUL', () => {
+    const audience = { type: 'comuna', id: 'nunoa' };
+
+    it('AC1–AC3: solo ZWSP, ZWSP+espacios, solo RLO, RLO dentro de texto y NUL → 400 sin fila', async () => {
+      for (const body of ['\u200B', ' \u200B \u200B ', '\u202E', 'hola \u202Emundo', '\u2067x\u2069']) {
+        const res = await post(world.proposer, { body, audience });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+      }
+      // NUL lo rechaza validateText (el parser JSON no tiene reviver: G4 de SCRUM-176).
+      const nul = await post(world.proposer, { body: 'hola\u0000mundo', audience });
+      expect(nul.status).toBe(400);
+      expect(nul.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+      expect(await prisma.post.count()).toBe(0);
+    });
+
+    it('AC5: emojis, tildes/ñ, emoji con ZWJ y saltos de línea siguen publicándose (201)', async () => {
+      const texts = [
+        '¿Alguien para una pichanga? 😀',
+        'Ñuñoa: partido el sábado, ¡vengan con canilleras!',
+        'Familia futbolera 👨\u200D👩\u200D👧',
+        'Línea 1\nLínea 2\r\nLínea 3',
+      ];
+      for (const body of texts) {
+        const res = await post(world.proposer, { body, audience });
+        expect(res.status).toBe(201);
+        expect(res.body.data.body).toBe(body);
+      }
+      const stored = await prisma.post.findMany({ select: { body: true } });
+      expect(stored.map((row) => row.body).sort()).toEqual([...texts].sort());
+    });
+
+    it('AC6 (slice B): NUL en strings de otros endpoints que escriben texto → 400 (22021 mapeado), no 500; sin NUL → igual que antes', async () => {
+      const before = await prisma.team.count();
+      const bad = await request(app)
+        .post('/api/teams')
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los\u0000Cracks', sport: 'futbol' });
+      expect(bad.status).toBe(400);
+      expect(bad.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+      expect(await prisma.team.count()).toBe(before);
+
+      const ok = await request(app)
+        .post('/api/teams')
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los Cracks', sport: 'futbol' });
+      expect(ok.status).toBe(201);
+      expect(await prisma.team.count()).toBe(before + 1);
+
+      // Segundo endpoint que escribe texto: PATCH del equipo (dentro de su transacción).
+      const patch = await request(app)
+        .patch(`/api/teams/${ok.body.data.id}`)
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los\u0000Cracks 2' });
+      expect(patch.status).toBe(400);
+      expect(patch.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+      expect((await prisma.team.findUniqueOrThrow({ where: { id: ok.body.data.id } })).name).toBe('Los Cracks');
+
+      // Sin sesión: el email del login llega a la consulta → 400, no 500.
+      const login = await request(app)
+        .post('/api/auth/login')
+        .set('Origin', 'http://localhost:5173')
+        .send({ email: 'a\u0000b@int.fenix.test', password: 'x'.repeat(12) });
+      expect(login.status).toBe(400);
+      expect(login.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+    });
+
+    it('forma del 22021 fijada contra PG17 (P2039 del ORM, P2010 de $queryRaw): si un upgrade la cambia, este test se rompe', async () => {
+      const orm = await prisma.user
+        .create({ data: { email: 'n\u0000@int.fenix.test', passwordHash: 'x', nombre: 'n' } })
+        .catch((err: unknown) => err);
+      expect(orm).toMatchObject({ code: 'P2039', meta: { driverAdapterError: { cause: { originalCode: '22021' } } } });
+      expect(mapPrismaError(orm)?.status).toBe(400);
+      const raw = await prisma.$queryRaw`SELECT ${'a\u0000'}::text AS t`.catch((err: unknown) => err);
+      expect(raw).toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '22021' } } } });
+      expect(mapPrismaError(raw)?.status).toBe(400);
+    });
   });
 
   it('índices del contrato existen', async () => {
