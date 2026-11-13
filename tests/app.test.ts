@@ -29,11 +29,17 @@ describe('createApp', () => {
     expect(res.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
   });
 
-  it('SCRUM-176: NUL en una clave o string del body JSON responde 400 con el envelope de JSON inválido', async () => {
-    for (const raw of ['{"name":"a\\u0000b"}', '{"a\\u0000":1}', '{"x":["ok",{"y":"\\u0000"}]}']) {
-      const res = await request(app).post('/api/health').set('Content-Type', 'application/json').send(raw);
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+  it('SCRUM-176: el parser JSON no usa reviver (costo de parseo sin recorrido por valor, G4) y el NUL pasa a la capa de validación', async () => {
+    const parse = jest.spyOn(JSON, 'parse');
+    try {
+      const res = await request(app).post('/api/health').set('Content-Type', 'application/json').send('{"name":"a\\u0000b","n":[1,2,3]}');
+      // Sin reviver, el NUL no corta en el parser: /api/health no acepta POST → 404 JSON, nunca 400 de parseo ni 500.
+      expect(res.status).toBe(404);
+      const bodyParserCalls = parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"name"'));
+      expect(bodyParserCalls).toHaveLength(1);
+      expect(bodyParserCalls[0][1]).toBeUndefined();
+    } finally {
+      parse.mockRestore();
     }
   });
 

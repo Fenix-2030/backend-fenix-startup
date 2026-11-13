@@ -11,7 +11,6 @@ import { teamsRouter } from './modules/teams/routes';
 import { usersRouter } from './modules/users/routes';
 import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
-import { rejectNulReviver } from './utils/jsonBody';
 import { mapPrismaError } from './utils/prismaErrors';
 
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
@@ -161,8 +160,7 @@ export function createApp(options: AppOptions = {}): express.Express {
   // un request rechazado no parsea body, no lee cookies ni toca la DB.
   app.use(AUTH_BASE_PATH, requireAllowedOrigin(corsOrigins, { strictPaths: AUTH_COOKIE_PATHS }));
 
-  // SCRUM-176: NUL en cualquier clave o string del body → 400 (no 500 por 22021).
-  app.use(express.json({ reviver: rejectNulReviver }));
+  app.use(express.json());
   app.use(cookieParser());
 
   app.get('/api/health', (_req, res) => {

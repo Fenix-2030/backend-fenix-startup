@@ -31,6 +31,14 @@ import { ApiError } from './httpError';
  *   (`23P01`, dos partidos confirmados solapados en la misma cancha) → 409
  *   con `VENUE_SLOT_TAKEN_MESSAGE`. Hoy solo `accept` puede provocarla; se
  *   mapea acá para que NINGUNA ruta la convierta en un 500.
+ * - SCRUM-176: texto con un byte que Postgres no acepta en UTF8 (`22021`,
+ *   p. ej. U+0000 llegado en cualquier string del body, query o params) → 400
+ *   con el envelope de validación. Forma medida contra PG17 con Prisma 7.10.1
+ *   + adapter-pg: `P2039` (ORM, también dentro de `$transaction`) y `P2010`
+ *   (`$queryRaw`) con el SQLSTATE en `meta.driverAdapterError.cause.originalCode`.
+ *   Se mapea acá y no con un reviver de `express.json` (rechazado en G4: costo
+ *   de CPU por valor del JSON antes de auth y rate limit); el camino normal no
+ *   paga nada.
  */
 export const SERVICE_BUSY_MESSAGE = 'Servicio ocupado, intenta de nuevo en unos segundos';
 
@@ -46,10 +54,28 @@ export const PRISMA_DRIVER_ADAPTER_ERROR_CODE = 'P2039';
 /** Código de Prisma para "Raw query failed" (`$queryRaw` / `$executeRaw`). */
 export const PRISMA_RAW_QUERY_ERROR_CODE = 'P2010';
 
+/** SQLSTATE de Postgres "character_not_in_repertoire" (p. ej. NUL en `text`). */
+export const PG_CHARACTER_NOT_IN_REPERTOIRE = '22021';
+
+/** SCRUM-176: mensaje fijo del 400 por texto con caracteres no permitidos (nunca el del driver). */
+export const INVALID_TEXT_MESSAGE = 'El texto contiene caracteres no permitidos';
+
 /** SQLSTATE original de un error de Prisma 7 + adapter-pg, o `undefined`. */
 function driverAdapterSqlState(err: object): unknown {
   const meta = (err as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
   return meta?.driverAdapterError?.cause?.originalCode;
+}
+
+/** SCRUM-176: ¿Postgres rechazó un texto por carácter inválido (22021) vía Prisma 7? */
+function isInvalidTextEncoding(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) {
+    return false;
+  }
+  const code = (err as { code?: unknown }).code;
+  return (
+    (code === PRISMA_DRIVER_ADAPTER_ERROR_CODE || code === PRISMA_RAW_QUERY_ERROR_CODE) &&
+    driverAdapterSqlState(err) === PG_CHARACTER_NOT_IN_REPERTOIRE
+  );
 }
 
 function isLockTimeout(err: unknown): boolean {
@@ -99,6 +125,9 @@ export function mapPrismaError(err: unknown): ApiError | null {
   }
   if (prismaErrorCode(err) === PRISMA_TRANSACTION_ERROR_CODE || isLockTimeout(err) || isPoolConnectTimeout(err)) {
     return new ApiError(503, SERVICE_BUSY_MESSAGE, undefined, { retryAfterSeconds: SERVICE_BUSY_RETRY_AFTER_S });
+  }
+  if (isInvalidTextEncoding(err)) {
+    return new ApiError(400, INVALID_TEXT_MESSAGE);
   }
   return null;
 }

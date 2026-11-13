@@ -220,7 +220,7 @@ describeIntegration('Muro: cheers y comentarios (SCRUM-171, Postgres real)', () 
       }
       const nul = await comment('yo\u0000voy');
       expect(nul.status).toBe(400);
-      expect(nul.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+      expect(nul.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
       expect(await prisma.postComment.count()).toBe(0);
     });
 

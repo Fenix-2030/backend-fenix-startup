@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { OFFENSIVE_CONTENT_MESSAGE } from '../../src/modules/posts/service';
+import { INVALID_TEXT_MESSAGE, mapPrismaError } from '../../src/utils/prismaErrors';
 import {
   bearerFor,
   createIntegrationApp,
@@ -340,10 +341,10 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
         expect(res.status).toBe(400);
         expect(res.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
       }
-      // NUL lo corta el parser JSON global (slice B) antes de la validación del módulo.
+      // NUL lo rechaza validateText (el parser JSON no tiene reviver: G4 de SCRUM-176).
       const nul = await post(world.proposer, { body: 'hola\u0000mundo', audience });
       expect(nul.status).toBe(400);
-      expect(nul.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+      expect(nul.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
       expect(await prisma.post.count()).toBe(0);
     });
 
@@ -363,14 +364,14 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
       expect(stored.map((row) => row.body).sort()).toEqual([...texts].sort());
     });
 
-    it('AC6 (slice B): NUL en un string de otro endpoint (/api/teams name) → 400, no 500; sin NUL → 201', async () => {
+    it('AC6 (slice B): NUL en strings de otros endpoints que escriben texto → 400 (22021 mapeado), no 500; sin NUL → igual que antes', async () => {
       const before = await prisma.team.count();
       const bad = await request(app)
         .post('/api/teams')
         .set('Authorization', bearerFor(neighbor))
         .send({ name: 'Los\u0000Cracks', sport: 'futbol' });
       expect(bad.status).toBe(400);
-      expect(bad.body).toEqual({ status: 'error', message: 'JSON inválido en el body' });
+      expect(bad.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
       expect(await prisma.team.count()).toBe(before);
 
       const ok = await request(app)
@@ -379,6 +380,34 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
         .send({ name: 'Los Cracks', sport: 'futbol' });
       expect(ok.status).toBe(201);
       expect(await prisma.team.count()).toBe(before + 1);
+
+      // Segundo endpoint que escribe texto: PATCH del equipo (dentro de su transacción).
+      const patch = await request(app)
+        .patch(`/api/teams/${ok.body.data.id}`)
+        .set('Authorization', bearerFor(neighbor))
+        .send({ name: 'Los\u0000Cracks 2' });
+      expect(patch.status).toBe(400);
+      expect(patch.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+      expect((await prisma.team.findUniqueOrThrow({ where: { id: ok.body.data.id } })).name).toBe('Los Cracks');
+
+      // Sin sesión: el email del login llega a la consulta → 400, no 500.
+      const login = await request(app)
+        .post('/api/auth/login')
+        .set('Origin', 'http://localhost:5173')
+        .send({ email: 'a\u0000b@int.fenix.test', password: 'x'.repeat(12) });
+      expect(login.status).toBe(400);
+      expect(login.body).toEqual({ status: 'error', message: INVALID_TEXT_MESSAGE });
+    });
+
+    it('forma del 22021 fijada contra PG17 (P2039 del ORM, P2010 de $queryRaw): si un upgrade la cambia, este test se rompe', async () => {
+      const orm = await prisma.user
+        .create({ data: { email: 'n\u0000@int.fenix.test', passwordHash: 'x', nombre: 'n' } })
+        .catch((err: unknown) => err);
+      expect(orm).toMatchObject({ code: 'P2039', meta: { driverAdapterError: { cause: { originalCode: '22021' } } } });
+      expect(mapPrismaError(orm)?.status).toBe(400);
+      const raw = await prisma.$queryRaw`SELECT ${'a\u0000'}::text AS t`.catch((err: unknown) => err);
+      expect(raw).toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '22021' } } } });
+      expect(mapPrismaError(raw)?.status).toBe(400);
     });
   });
 
