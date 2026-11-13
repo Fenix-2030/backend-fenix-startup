@@ -198,7 +198,7 @@ export class MatchesService {
   /**
    * Listado/bandeja paginado (SCRUM-39 §7). El filtro de participación se
    * resuelve EN SQL (relaciones en el `where`); `findMany` y `count` usan el
-   * MISMO where. Orden total `startAt asc, id asc`.
+   * MISMO where. Orden total `startAt asc, id asc` (contrato, con o sin `from`).
    */
   async listMine(
     userId: string,
@@ -514,8 +514,14 @@ export function notStartedWhere(now: Date): Pick<Prisma.MatchWhereInput, 'startA
   return { startAt: { gt: now } };
 }
 
-/** `where` SQL del listado según scope + status (SCRUM-39 §7). */
-export function buildListWhere(userId: string, query: Pick<ListMatchesQuery, 'scope' | 'status'>): Prisma.MatchWhereInput {
+/**
+ * `where` SQL del listado según scope + status (SCRUM-39 §7) y, desde SCRUM-175,
+ * `from` (`startAt >= from`, inclusivo). Sin `from` el resultado es idéntico al previo.
+ */
+export function buildListWhere(
+  userId: string,
+  query: Pick<ListMatchesQuery, 'scope' | 'status' | 'from'>,
+): Prisma.MatchWhereInput {
   const memberOfTeam: Prisma.TeamWhereInput = { members: { some: { userId } } };
   let scopeWhere: Prisma.MatchWhereInput;
   switch (query.scope) {
@@ -530,8 +536,15 @@ export function buildListWhere(userId: string, query: Pick<ListMatchesQuery, 'sc
       scopeWhere = { OR: [{ ownerId: userId }, { teams: { some: { team: memberOfTeam } } }] };
       break;
   }
-  if (query.status === null) {
+  const filters: Prisma.MatchWhereInput[] = [];
+  if (query.status !== null) {
+    filters.push({ status: query.status });
+  }
+  if (query.from !== undefined) {
+    filters.push({ startAt: { gte: query.from } });
+  }
+  if (filters.length === 0) {
     return scopeWhere;
   }
-  return { AND: [scopeWhere, { status: query.status }] };
+  return { AND: [scopeWhere, ...filters] };
 }
