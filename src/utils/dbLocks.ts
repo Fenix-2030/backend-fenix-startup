@@ -18,6 +18,8 @@ import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
  *   1. filas de Team (varias: siempre ordenadas por id)
  *   2. filas de TeamMember (membresía del solicitante)
  *   3. filas de matches (varias: ordenadas por id)
+ * SCRUM-197: cargar un resultado respeta ese orden (membresía del capitán →
+ * fila del partido) y no toma locks de Team.
  *
  * Todas estas funciones deben llamarse con el `tx` de una interactive
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.
@@ -88,6 +90,30 @@ export async function lockPendingMatchesOfTeam(tx: Tx, teamId: string): Promise<
     Prisma.sql`SELECT m."id" FROM "matches" m JOIN "match_teams" mt ON mt."matchId" = m."id" WHERE mt."teamId" = ${teamId} AND m."status" = 'propuesto' ORDER BY m."id" FOR UPDATE OF m`,
   );
   return rows.map((row) => row.id);
+}
+
+export interface LockedMatchClosureRow {
+  id: string;
+  status: string;
+  closureStatus: string | null;
+}
+
+/**
+ * SCRUM-197: lock de la fila del partido para cargar un resultado, con el
+ * estado VIGENTE del cierre; `null` si no existe. No se lee `endAt`: es
+ * inmutable (no hay edición de partidos), vale el leído antes del lock.
+ * Serializa los reportes de los dos capitanes del mismo partido: el segundo
+ * espera al COMMIT del primero y recién ahí lee los reportes, así que ve el del
+ * otro y no hay doble cierre ni dos reportes iguales sin cerrar.
+ * FOR NO KEY UPDATE (y no FOR UPDATE): es el mismo lock que toma un UPDATE
+ * normal, así que serializa también contra cancelar/aceptar, pero no bloquea
+ * los INSERT con FK hacia `matches` (publicaciones del muro: FOR KEY SHARE).
+ */
+export async function lockMatchForResult(tx: Tx, matchId: string): Promise<LockedMatchClosureRow | null> {
+  const rows = await tx.$queryRaw<LockedMatchClosureRow[]>(
+    Prisma.sql`SELECT "id", "status", "closureStatus" FROM "matches" WHERE "id" = ${matchId} FOR NO KEY UPDATE`,
+  );
+  return rows[0] ?? null;
 }
 
 /**

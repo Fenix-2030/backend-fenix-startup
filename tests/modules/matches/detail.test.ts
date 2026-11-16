@@ -46,6 +46,7 @@ describe('GET /api/matches/:matchId (SCRUM-17 AC-04 + viewer SCRUM-39 AC-19)', (
     expect(Object.keys(match).sort()).toEqual(
       [
         'cancellation',
+        'closure',
         'createdAt',
         'endAt',
         'id',

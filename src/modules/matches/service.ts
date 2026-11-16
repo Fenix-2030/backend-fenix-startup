@@ -2,8 +2,27 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
 import { clock } from '../../utils/clock';
-import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
+import { lockMatchForResult, lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import {
+  buildClosureView,
+  captainSeatOf,
+  closureError,
+  isMatchClosed,
+  isMatchFinished,
+  MATCH_ALREADY_CLOSED_CODE,
+  MATCH_ALREADY_CLOSED_MESSAGE,
+  NOT_MATCH_CAPTAIN_MESSAGE,
+  reportBlockedReason,
+  reportsAgree,
+  SAME_REPORTER_CODE,
+  SAME_REPORTER_MESSAGE,
+  toClosureView,
+  type ClosureView,
+  type ReportInput,
+  type ReportRow,
+} from './closure';
+import { headToHeadSql, type HeadToHeadRow } from './headToHeadQuery';
 import {
   canCancelMatch,
   cancelActorOf,
@@ -20,7 +39,7 @@ import {
   type MatchSummaryView,
   type ViewerMembershipRow,
 } from './serialization';
-import type { CreateMatchInput, ListMatchesQuery, MatchStatus } from './validation';
+import type { CreateMatchInput, HeadToHeadQuery, ListMatchesQuery, MatchStatus } from './validation';
 
 export const MATCH_NOT_FOUND_MESSAGE = 'Partido no encontrado';
 export const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
@@ -40,7 +59,11 @@ export const SELF_PROPOSAL_MESSAGE = 'No puedes proponer un partido a un equipo 
 export const SLOT_TAKEN_MESSAGE = 'La cancha ya tiene un partido confirmado en ese horario';
 export const SPORT_MISMATCH_MESSAGE =
   'El deporte debe coincidir con el de ambos equipos y estar admitido por la cancha';
+export const HEAD_TO_HEAD_FORBIDDEN_MESSAGE = 'Solo los miembros de uno de los dos equipos pueden ver su historial';
 const MATCH_INVALID_MESSAGE = 'Datos de partido inválidos';
+
+/** Columnas del reporte que usa la lógica de cierre (nunca más que esto). */
+const REPORT_SELECT = { teamId: true, notPlayed: true, home: true, away: true, reportedById: true } as const;
 
 /** Respuesta del capitán rival a una propuesta. */
 export type MatchDecision = 'accept' | 'reject';
@@ -99,6 +122,11 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
  *   choca, Postgres aborta la transacción (rollback: el partido sigue
  *   `propuesto`) y `mapPrismaError` responde 409 `VENUE_SLOT_TAKEN_MESSAGE`.
  *   No hay "leer y chequear" del horario en Node.
+ * - SCRUM-197 (cierre): un partido `confirmado` cuya hora de término pasó se
+ *   cierra cuando los reportes de los DOS capitanes coinciden. `status` no
+ *   cambia; el cierre vive en `closureStatus` ('jugado' | 'no_jugado'),
+ *   `resultHome/resultAway` y `closedAt`. Ver `reportResult()` y closure.ts.
+ *   Un partido cerrado es terminal: no se vuelve a reportar ni se cancela.
  */
 export class MatchesService {
   /** Crea el partido y los 2 enlaces match_teams (con side) en UNA transacción. */
@@ -204,7 +232,7 @@ export class MatchesService {
     userId: string,
     query: ListMatchesQuery,
   ): Promise<{ matches: MatchSummaryView[]; total: number; limit: number; offset: number }> {
-    const where = buildListWhere(userId, query);
+    const where = buildListWhere(userId, query, clock.now());
     const [rows, total] = await Promise.all([
       prisma.match.findMany({
         where,
@@ -230,7 +258,144 @@ export class MatchesService {
     const { match, memberships } = await this.findParticipantMatch(userId, matchId, db);
     // SCRUM-42: sin email del owner (solo id + nombre).
     const owner = await db.user.findUnique({ where: { id: match.ownerId }, select: { id: true, nombre: true } });
-    return toMatchDetail(match, owner, toMatchViewer(match, userId, memberships));
+    const now = clock.now();
+    // SCRUM-197: los reportes se leen SOLO si quien consulta es capitán de uno de
+    // los dos equipos y el partido ya admite cierre (un no capitán nunca los ve).
+    const seat = captainSeatOf(match, memberships);
+    const reports: ReportRow[] =
+      seat !== null && match.status === 'confirmado' && isMatchFinished(match.endAt, now)
+        ? await db.matchResultReport.findMany({ where: { matchId }, select: REPORT_SELECT })
+        : [];
+    return toMatchDetail(
+      match,
+      owner,
+      toMatchViewer(match, userId, memberships, now),
+      toClosureView(match, seat, reports, now),
+    );
+  }
+
+  /**
+   * CARGAR / CORREGIR EL RESULTADO (SCRUM-197, match-path + security).
+   * Quién: el CAPITÁN ACTUAL de uno de los dos equipos (por `side` persistido).
+   * Cuándo: partido `confirmado`, sin cerrar, con `endAt <= now`.
+   * Pre-chequeos sin lock (respuestas claras): 404 (no existe / no participo) →
+   * 403 (no soy capitán de ninguno) → 409 MATCH_NOT_CONFIRMED →
+   * 409 MATCH_ALREADY_CLOSED → 409 MATCH_NOT_FINISHED.
+   * Escritura en UNA interactive transaction (orden global de locks:
+   * TeamMember → matches; ver src/utils/dbLocks.ts):
+   *   1. Lock de MI membresía de capitán (UPDATE no-op, como accept/cancel):
+   *      si me destituyeron → 403; una destitución concurrente espera al COMMIT.
+   *   2. Lock de la fila del partido (FOR NO KEY UPDATE) y relectura de su
+   *      estado bajo lock (`endAt` es inmutable: vale el leído antes). El
+   *      `now` se toma DESPUÉS de los locks. Los dos
+   *      capitanes quedan en fila: el segundo ve el reporte del primero.
+   *   3. Regla anti autoconfirmación: si el reporte del otro equipo lo cargué
+   *      yo (cambié de equipo o capitaneo los dos) → 403 SAME_REPORTER. Un
+   *      resultado siempre lleva la firma de dos personas distintas.
+   *   4. Upsert de MI reporte (PK matchId+teamId: uno por partido y por equipo).
+   *   5. Si los dos reportes coinciden → `updateMany` CONDICIONAL del partido
+   *      (`status='confirmado'`, `closureStatus IS NULL`, `endAt <= now`). Si no
+   *      escribe exactamente 1 fila → 409 y ROLLBACK (mi reporte tampoco queda).
+   *   Todo o nada: reporte y cierre se confirman juntos.
+   * Si difieren no se persiste ningún estado: "en disputa" = dos reportes sin
+   * cierre, y cualquiera puede corregir el suyo.
+   * Un equipo archivado NO impide cerrar: el partido ya se jugó y archivar no
+   * toca los confirmados pasados (teams/service.ts), así que no se toman locks
+   * de Team.
+   */
+  async reportResult(userId: string, matchId: string, input: ReportInput): Promise<{ closure: ClosureView }> {
+    const { match, memberships } = await this.findParticipantMatch(userId, matchId);
+    const seat = captainSeatOf(match, memberships);
+    if (seat === null) {
+      throw new ApiError(403, NOT_MATCH_CAPTAIN_MESSAGE);
+    }
+    const blocked = reportBlockedReason(match, clock.now());
+    if (blocked) {
+      throw blocked;
+    }
+
+    const closure = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      if (!(await lockCaptainMembership(tx, seat.myTeamId, userId))) {
+        throw new ApiError(403, NOT_MATCH_CAPTAIN_MESSAGE);
+      }
+      const locked = await lockMatchForResult(tx, matchId);
+      if (!locked) {
+        throw new ApiError(404, MATCH_NOT_FOUND_MESSAGE);
+      }
+      // El instante se toma DESPUÉS de los locks; el estado es el de la fila bloqueada.
+      const now = clock.now();
+      const blockedNow = reportBlockedReason({ ...locked, endAt: match.endAt }, now);
+      if (blockedNow) {
+        throw blockedNow;
+      }
+      // Bajo el lock del partido nadie más escribe reportes de ESTE partido.
+      const rivalReport = await tx.matchResultReport.findUnique({
+        where: { matchId_teamId: { matchId, teamId: seat.rivalTeamId } },
+        select: REPORT_SELECT,
+      });
+      if (rivalReport && rivalReport.reportedById === userId) {
+        throw new ApiError(403, SAME_REPORTER_MESSAGE, [
+          { field: 'match', code: SAME_REPORTER_CODE, message: SAME_REPORTER_MESSAGE },
+        ]);
+      }
+      const score = input.notPlayed ? { home: null, away: null } : { home: input.home, away: input.away };
+      const myReport = await tx.matchResultReport.upsert({
+        where: { matchId_teamId: { matchId, teamId: seat.myTeamId } },
+        create: { matchId, teamId: seat.myTeamId, reportedById: userId, notPlayed: input.notPlayed, ...score },
+        update: { reportedById: userId, notPlayed: input.notPlayed, ...score },
+        select: REPORT_SELECT,
+      });
+
+      let closed: Pick<MatchRow, 'closureStatus' | 'resultHome' | 'resultAway' | 'closedAt'> = {};
+      if (rivalReport && reportsAgree(myReport, rivalReport)) {
+        closed = input.notPlayed
+          ? { closureStatus: 'no_jugado', resultHome: null, resultAway: null, closedAt: now }
+          : { closureStatus: 'jugado', resultHome: input.home, resultAway: input.away, closedAt: now };
+        const { count } = await tx.match.updateMany({
+          where: { id: matchId, status: 'confirmado', closureStatus: null, endAt: { lte: now } },
+          data: closed,
+        });
+        if (count !== 1) {
+          // Con la fila bloqueada no debería pasar; fail-closed (rollback de todo).
+          throw closureError(MATCH_ALREADY_CLOSED_CODE, MATCH_ALREADY_CLOSED_MESSAGE);
+        }
+        // NOTIFICACIONES (SCRUM-195, pendiente de conectar): emitir aquí, DENTRO de
+        // esta transacción, RESULT_CONFIRMED para los capitanes de los dos equipos.
+      } else if (rivalReport) {
+        // NOTIFICACIONES (SCRUM-195, pendiente de conectar): emitir aquí, DENTRO de
+        // esta transacción, RESULT_DISPUTED para los capitanes de los dos equipos.
+      }
+      // RESULT_PENDING (al terminar el partido) no nace de esta escritura: lo
+      // emite SCRUM-195 de forma perezosa o por tarea.
+      const reports: ReportRow[] = rivalReport ? [myReport, rivalReport] : [myReport];
+      return buildClosureView(closed, seat, reports);
+    }, TX_OPTIONS);
+    return { closure };
+  }
+
+  /**
+   * HISTORIAL CARA A CARA (SCRUM-197, AC-6): victorias de cada equipo, empates
+   * y jugados, SOLO con partidos cerrados como jugado. Una consulta de
+   * agregación por índices (ver headToHeadQuery.ts).
+   * Autorización: el usuario debe ser miembro (cualquier rol) de teamA o de
+   * teamB; si no → 403, también cuando alguno de los equipos no existe (no se
+   * revela la existencia). Un equipo archivado conserva su historial.
+   */
+  async headToHead(userId: string, query: HeadToHeadQuery): Promise<HeadToHeadRow> {
+    const memberships = await this.membershipsIn(userId, [query.teamA, query.teamB]);
+    if (memberships.length === 0) {
+      throw new ApiError(403, HEAD_TO_HEAD_FORBIDDEN_MESSAGE);
+    }
+    const rows = await prisma.$queryRaw<HeadToHeadRow[]>(headToHeadSql(query.teamA, query.teamB));
+    const row = rows[0];
+    // COUNT sin GROUP BY devuelve siempre una fila; el `?? 0` es defensivo.
+    return {
+      teamAWins: row?.teamAWins ?? 0,
+      teamBWins: row?.teamBWins ?? 0,
+      draws: row?.draws ?? 0,
+      played: row?.played ?? 0,
+    };
   }
 
   /**
@@ -357,6 +522,9 @@ export class MatchesService {
    *     el de `confirmado` lo cancela con el flag correcto (los estados solo
    *     avanzan propuesto → confirmado → cancelado, nunca vuelven).
    *   `startAt` es inmutable (SCRUM-39 quitó el PATCH): usar el leído es seguro.
+   * SCRUM-197: un partido CERRADO (con resultado) no se cancela → 409
+   * MATCH_ALREADY_CLOSED. El `where` exige además `closureStatus IS NULL`, y el
+   * CHECK matches_closure_check lo impide en la base por cualquier camino.
    * El horario se libera solo: `matches_venue_no_overlap` (SCRUM-18) aplica
    * únicamente a `status = 'confirmado'`.
    * `count === 0` → relectura para elegir la respuesta (explainCancelFailure).
@@ -392,7 +560,7 @@ export class MatchesService {
       const fromStatuses: MatchStatus[] = actor === 'owner' ? ['propuesto', 'confirmado'] : ['confirmado'];
       for (const fromStatus of fromStatuses) {
         const { count } = await tx.match.updateMany({
-          where: { id: matchId, status: fromStatus, ...notStartedWhere(writeNow), ...actorWhere },
+          where: { id: matchId, status: fromStatus, closureStatus: null, ...notStartedWhere(writeNow), ...actorWhere },
           data: {
             status: 'cancelado',
             cancelledAt: writeNow,
@@ -498,6 +666,10 @@ function cancelBlockedReason(match: MatchRow, actor: CancelActor, now: Date): Ap
   if (match.status !== 'propuesto' && match.status !== 'confirmado') {
     return new ApiError(409, NOT_CANCELLABLE_MESSAGE);
   }
+  if (isMatchClosed(match)) {
+    // SCRUM-197: un partido cerrado no se cancela (antes que "ya empezó": es la causa real).
+    return closureError(MATCH_ALREADY_CLOSED_CODE, MATCH_ALREADY_CLOSED_MESSAGE);
+  }
   if (isMatchResponseExpired(match.startAt, now)) {
     return new ApiError(409, MATCH_STARTED_MESSAGE);
   }
@@ -517,10 +689,15 @@ export function notStartedWhere(now: Date): Pick<Prisma.MatchWhereInput, 'startA
 /**
  * `where` SQL del listado según scope + status (SCRUM-39 §7) y, desde SCRUM-175,
  * `from` (`startAt >= from`, inclusivo). Sin `from` el resultado es idéntico al previo.
+ * SCRUM-197: `pendingResult` agrega (con AND, combinable con lo demás) "falta
+ * el resultado": confirmado, sin cerrar, con `endAt <= now` y donde el usuario
+ * es CAPITÁN de uno de los dos equipos con lado (los legados quedan fuera).
+ * Incluye los que ya reporté y esperan al rival: siguen sin cerrar.
  */
 export function buildListWhere(
   userId: string,
-  query: Pick<ListMatchesQuery, 'scope' | 'status' | 'from'>,
+  query: Pick<ListMatchesQuery, 'scope' | 'status' | 'from' | 'pendingResult'>,
+  now: Date = clock.now(),
 ): Prisma.MatchWhereInput {
   const memberOfTeam: Prisma.TeamWhereInput = { members: { some: { userId } } };
   let scopeWhere: Prisma.MatchWhereInput;
@@ -542,6 +719,16 @@ export function buildListWhere(
   }
   if (query.from !== undefined) {
     filters.push({ startAt: { gte: query.from } });
+  }
+  if (query.pendingResult === true) {
+    filters.push({
+      status: 'confirmado',
+      closureStatus: null,
+      endAt: { lte: now },
+      teams: {
+        some: { side: { in: ['proponente', 'rival'] }, team: { members: { some: { userId, role: 'capitan' } } } },
+      },
+    });
   }
   if (filters.length === 0) {
     return scopeWhere;
