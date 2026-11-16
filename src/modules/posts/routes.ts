@@ -94,6 +94,13 @@ export function postsRouter(options: PostsRouterOptions): Router {
     res.status(201).json({ status: 'success', data: post });
   }));
 
+  // SCRUM-195 · GET /api/posts/:postId → 200 PostView (404 si no existe o no es visible)
+  router.get('/:postId', asyncHandler(async (req: Request, res: Response) => {
+    const postId = parsePostId(req.params.postId);
+    const post = await service.getOne(authenticatedUserId(req), postId);
+    res.status(200).json({ status: 'success', data: post });
+  }));
+
   // DELETE /api/posts/:postId → 204 (404 si no es visible, 403 si no puede borrar)
   router.delete('/:postId', asyncHandler(async (req: Request, res: Response) => {
     const postId = parsePostId(req.params.postId);

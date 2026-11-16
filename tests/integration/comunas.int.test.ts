@@ -129,6 +129,9 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
 
           // DOWN en orden inverso: primero muro_posts (SCRUM-170) y venue_comuna
           // (SCRUM-47), que dependen de "comunas" por FK; al final se re-aplican sus UP.
+          // SCRUM-195: "notifications" depende por FK de "posts" y "post_comments": su DOWN va primero
+          // (encabezado de 20261116214549_notifications). No se re-aplica: la transacción hace rollback.
+          await tx.$executeRawUnsafe('DROP TABLE "notifications"');
           const muro = muroPostsMigration();
           expect(muro.down).toEqual(['DROP TABLE "post_cheers"', 'DROP TABLE "post_comments"', 'DROP TABLE "posts"']);
           for (const stmt of muro.down) await tx.$executeRawUnsafe(stmt);

@@ -29,6 +29,9 @@ model User {
   posts              Post[]
   postComments       PostComment[]
   postCheers         PostCheer[]
+  /// SCRUM-195: notificaciones recibidas y las que este usuario originó.
+  notifications      Notification[] @relation("NotificationRecipient")
+  actedNotifications Notification[] @relation("NotificationActor")
 
   @@map("users")
 }
@@ -45,6 +48,7 @@ model Team {
   matchTeams MatchTeam[]
   comunas    TeamComuna[]
   posts      Post[]
+  notifications Notification[]
 }
 
 model TeamMember {
@@ -122,6 +126,7 @@ model Match {
   /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
   lateCancellation Boolean     @default(false)
   posts            Post[]
+  notifications    Notification[]
 
   @@index([venueId])
   @@index([ownerId])
@@ -221,6 +226,7 @@ model Post {
   createdAt    DateTime      @default(now())
   comments     PostComment[]
   cheers       PostCheer[]
+  notifications Notification[]
 
   // Feed por cursor (createdAt desc, id desc) filtrado por comuna o por equipo.
   @@index([comunaId, createdAt(sort: Desc), id(sort: Desc)])
@@ -239,6 +245,7 @@ model PostComment {
   author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
   body      String   @db.VarChar(300)
   createdAt DateTime @default(now())
+  notifications Notification[]
 
   @@index([postId, createdAt, id])
   @@map("post_comments")
@@ -255,4 +262,46 @@ model PostCheer {
 
   @@id([postId, userId])
   @@map("post_cheers")
+}
+
+// SCRUM-195 (épica SCRUM-192): notificaciones dentro de la app, una fila por
+// destinatario. `type` y `category` son tokens wire sin enum de Prisma (patrón
+// del proyecto); `category` se guarda (derivada de `type`) para filtrar y contar
+// sin leer el tipo. Leída ⇔ `readAt` no es null.
+// Las filas las crea SOLO src/modules/notifications/emitter.ts, dentro de la
+// transacción del evento. POST_CHEER es agrupada: una fila por (userId, postId)
+// con `actorCount` y el último actor.
+// Prisma no modela índices parciales ni CHECK; viven en la migración
+// 20261116214549_notifications (el schema engine los ignora, sin drift):
+//   "notifications_cheer_group_key" UNIQUE ("userId", "postId") WHERE "type" = 'POST_CHEER'
+//   "notifications_unread_idx" ("userId", "category") WHERE "readAt" IS NULL
+//   "notifications_category_check" y "notifications_actor_count_check"
+// FKs: destinatario, equipo, partido, publicación y comentario CASCADE (si la
+// entidad desaparece, la notificación también); actor SET NULL.
+model Notification {
+  id         String       @id @default(cuid())
+  userId     String
+  user       User         @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  type       String
+  category   String // "partidos" | "muro" | "equipo" (CHECK en la base)
+  actorId    String?
+  actor      User?        @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorCount Int          @default(1)
+  teamId     String?
+  team       Team?        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId    String?
+  match      Match?       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  postId     String?
+  post       Post?        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  commentId  String?
+  comment    PostComment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  readAt     DateTime?
+  createdAt  DateTime     @default(now())
+
+  // Listado por cursor (createdAt desc, id desc) del destinatario.
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  // Borrados en cascada de publicaciones y comentarios.
+  @@index([postId])
+  @@index([commentId])
+  @@map("notifications")
 }

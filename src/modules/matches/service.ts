@@ -4,6 +4,7 @@ import { TX_OPTIONS } from '../../config/transactions';
 import { clock } from '../../utils/clock';
 import { lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import { notify, notifyTeamCaptain } from '../notifications/emitter';
 import {
   canCancelMatch,
   cancelActorOf,
@@ -190,6 +191,13 @@ export class MatchesService {
       await tx.matchTeam.create({
         data: { matchId: created.id, teamId: input.rivalTeamId, side: 'rival' },
       });
+      // SCRUM-195: aviso al capitán rival, en ESTA transacción (se confirma o se deshace con la propuesta).
+      await notifyTeamCaptain(tx, input.rivalTeamId, {
+        type: 'CHALLENGE_RECEIVED',
+        actorId: userId,
+        matchId: created.id,
+        teamId: input.proposerTeamId,
+      });
       return created;
     }, TX_OPTIONS);
     return this.getDetail(userId, match.id);
@@ -300,6 +308,14 @@ export class MatchesService {
       if (count === 0) {
         return null;
       }
+      // SCRUM-195: aviso a quien propuso (el owner; nunca es quien responde), en ESTA transacción.
+      await notify(tx, {
+        userId: match.ownerId,
+        type: decision === 'accept' ? 'CHALLENGE_ACCEPTED' : 'CHALLENGE_DECLINED',
+        actorId: userId,
+        matchId,
+        teamId: rival.teamId,
+      });
       return this.getDetail(userId, matchId, tx);
     }, TX_OPTIONS);
     if (detail) {
