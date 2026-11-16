@@ -5,6 +5,7 @@ import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
 import { comunasRouter } from './modules/comunas/routes';
+import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
 import { matchesRouter } from './modules/matches/routes';
 import { postsRouter } from './modules/posts/routes';
 import { teamsRouter } from './modules/teams/routes';
@@ -180,6 +181,15 @@ export function createApp(options: AppOptions = {}): express.Express {
   // necesita antes del login) y perfil del usuario autenticado.
   app.use('/api/comunas', comunasRouter());
   app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // SCRUM-193 (contrato SCRUM-192 §1): invitación por enlace. `url` del enlace =
+  // `<origen de la app>/i/<token>`; el origen es el PRIMERO de CORS_ORIGINS (el
+  // frontend; obligatorio en producción), así no hace falta otra variable de entorno.
+  const inviteOptions = { jwtSecret: options.jwtSecret ?? '', appBaseUrl: corsOrigins[0] ?? DEFAULT_CORS_ORIGIN };
+  // Rutas del capitán: van ANTES de teamsRouter y solo atienden /:teamId/invite-link…
+  app.use('/api/teams', teamInviteLinkRouter(inviteOptions));
+  // Vista pública (sin sesión) y aceptación (con sesión) por token.
+  app.use('/api/invites', invitesRouter(inviteOptions));
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));

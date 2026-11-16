@@ -33,3 +33,23 @@ cuántas filas creó y los emails de demo (nunca la contraseña).
 dueño, cancha + inicio + dueño del partido, autor + texto) y no lo duplica; nunca borra ni modifica
 filas que no creó. Los partidos se ubican en la semana en curso (lunes de Chile como ancla): correrlo
 otra vez la misma semana no crea nada; correrlo otra semana agrega los partidos de esa semana.
+
+## Invitación por enlace (SCRUM-193)
+
+Contrato de la épica SCRUM-192 §1. Respuestas con el envelope de siempre (`{ status, data }`); los
+códigos de error van en `errors[0].code`.
+
+| Ruta | Quién | Notas |
+|---|---|---|
+| `GET /api/teams/:teamId/invite-link` | capitán | `{ link, joined }` (enlace vigente o `null`, y quiénes entraron por enlace) |
+| `POST /api/teams/:teamId/invite-link` | capitán | devuelve el vigente o crea uno (7 días) |
+| `POST /api/teams/:teamId/invite-link/rotate` | capitán | anula el anterior y crea otro |
+| `GET /api/invites/:token` | público | sin correos ni datos de jugadores; 30/min por IP |
+| `POST /api/invites/:token/accept` | con sesión | idempotente; 10/min por usuario |
+
+- Errores de `/api/invites`: `404 INVITE_NOT_FOUND`, `410 INVITE_EXPIRED`, `410 INVITE_REVOKED`, `409 TEAM_FULL`.
+- `url` = `<primer origen de CORS_ORIGINS>/i/<token>`: el primer origen debe ser el de la app web.
+- El equipo hoy no tiene tope de plantel: `slotsLeft` y `maxMembers` salen en `null` y `TEAM_FULL` no
+  se emite (ver `TEAM_MAX_MEMBERS` en `src/modules/invites/rules.ts`).
+- El token (256 bits) se guarda en claro en `team_invite_links` porque el capitán debe poder recuperar
+  el enlace vigente; trátalo como dato sensible en respaldos y consultas.

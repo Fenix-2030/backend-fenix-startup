@@ -42,6 +42,8 @@ model Team {
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
   members    TeamMember[]
+  /// SCRUM-193: enlaces de invitación (a lo sumo uno sin anular; ver TeamInviteLink).
+  inviteLinks TeamInviteLink[]
   matchTeams MatchTeam[]
   comunas    TeamComuna[]
   posts      Post[]
@@ -55,6 +57,10 @@ model TeamMember {
   joinedAt DateTime @default(now())
   team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SCRUM-193: enlace de invitación por el que entró (null = alta por otra vía).
+  /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
+  inviteLinkId String?
+  inviteLink TeamInviteLink? @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
@@ -255,4 +261,29 @@ model PostCheer {
 
   @@id([postId, userId])
   @@map("post_cheers")
+}
+
+// SCRUM-193 (épica SCRUM-192): invitación al equipo por enlace. `token` = 32 bytes
+// de crypto.randomBytes en base64url (256 bits). Se guarda en claro porque el
+// contrato exige devolverle al capitán el enlace activo (un hash no lo permite);
+// ver "Decisiones de seguridad" en el PR. Vence en `expiresAt` (7 días) o al
+// anularse (`revokedAt`). Prisma no modela índices parciales: la migración
+// 20261116214244_team_invite_links crea "team_invite_links_one_active_per_team"
+// (único sobre teamId WHERE "revokedAt" IS NULL) → a lo sumo un enlace sin anular
+// por equipo, garantizado por la base. `createdById` es solo auditoría (sin FK:
+// los usuarios no se borran y así no se toca el modelo User).
+// Quién entró por el enlace: TeamMember.inviteLinkId (SET NULL si el enlace se borra).
+model TeamInviteLink {
+  id          String       @id @default(cuid())
+  teamId      String
+  team        Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  token       String       @unique
+  createdById String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  members     TeamMember[]
+
+  @@index([teamId])
+  @@map("team_invite_links")
 }
