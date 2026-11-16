@@ -16,7 +16,7 @@ import {
 /**
  * SCRUM-193 contra PostgreSQL REAL: invitación por enlace de punta a punta
  * (contrato SCRUM-192 §1), migración e índice único parcial, y las carreras de
- * la aceptación (lock `FOR UPDATE` del equipo): contra un archivado en curso,
+ * la aceptación (lock `FOR NO KEY UPDATE` del equipo): contra un archivado en curso,
  * aceptaciones simultáneas del mismo usuario, último cupo y creación en paralelo.
  */
 const APP_URL = 'http://localhost:5173';
@@ -53,7 +53,12 @@ async function holdArchiveUncommitted(teamId: string): Promise<{ commit: () => P
   };
 }
 
-/** Sesiones esperando el lock de fila del equipo que pide la aceptación (sin sleep fijo). */
+/**
+ * Sesiones esperando el lock de fila del equipo que pide la aceptación (sin sleep fijo).
+ * La aceptación bloquea con `FOR NO KEY UPDATE` (review B1): el patrón debe decir eso. Con el
+ * patrón viejo (`FOR UPDATE`) el helper no veía la espera, el test no liberaba al archivado y la
+ * aceptación terminaba en 503 por `lock_timeout` (4 s) en vez de 404.
+ */
 async function teamLockWaiters(): Promise<number> {
   const rows = await prisma.$queryRawUnsafe<{ n: bigint }[]>(
     `SELECT count(*) AS n
@@ -62,12 +67,61 @@ async function teamLockWaiters(): Promise<number> {
       WHERE NOT l.granted
         AND a.datname = current_database()
         AND a.wait_event_type = 'Lock'
-        AND a.query ILIKE '%"Team"%FOR UPDATE%'`,
+        AND a.query ILIKE '%"Team"%FOR NO KEY UPDATE%'`,
   );
   return Number(rows[0]?.n ?? 0);
 }
 
-async function startAndWaitForLock(req: request.Test): Promise<{ response: Promise<request.Response>; waited: boolean }> {
+/** Sesiones esperando un lock mientras insertan en "TeamMember" (la tupla sin commitear de otro alta). */
+async function memberInsertWaiters(): Promise<number> {
+  const rows = await prisma.$queryRawUnsafe<{ n: bigint }[]>(
+    `SELECT count(*) AS n
+       FROM pg_stat_activity a
+      WHERE a.datname = current_database()
+        AND a.wait_event_type = 'Lock'
+        AND a.query ILIKE '%INSERT INTO%"TeamMember"%'`,
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Otra conexión da de alta (teamId, userId) SIN commitear hasta `commit()`: lo que hace `addMember` a mitad de camino. */
+async function holdMemberInsertUncommitted(teamId: string, userId: string): Promise<{ commit: () => Promise<void> }> {
+  let ready!: () => void;
+  const taken = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const holder = prisma.$transaction(
+    async (tx: Tx) => {
+      await tx.teamMember.create({ data: { teamId, userId, role: 'jugador' } });
+      ready();
+      await released;
+    },
+    { timeout: 20_000 },
+  );
+  await taken;
+  return {
+    commit: async () => {
+      release();
+      await holder;
+    },
+  };
+}
+
+async function deadlocksSoFar(): Promise<number> {
+  const rows = await prisma.$queryRawUnsafe<{ n: bigint }[]>(
+    `SELECT deadlocks AS n FROM pg_stat_database WHERE datname = current_database()`,
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+async function startAndWaitForLock(
+  req: request.Test,
+  waiters: () => Promise<number> = teamLockWaiters,
+): Promise<{ response: Promise<request.Response>; waited: boolean }> {
   let settled = false;
   const response = req.then((res) => {
     settled = true;
@@ -75,7 +129,7 @@ async function startAndWaitForLock(req: request.Test): Promise<{ response: Promi
   });
   const deadline = Date.now() + WAIT_LIMIT_MS;
   while (!settled && Date.now() < deadline) {
-    if ((await teamLockWaiters()) > 0) {
+    if ((await waiters()) > 0) {
       return { response, waited: true };
     }
     await new Promise((resolve) => setImmediate(resolve));
@@ -126,6 +180,13 @@ describeIntegration('Invitación por enlace (SCRUM-193, Postgres real)', () => {
         SELECT data_type, is_nullable, column_default FROM information_schema.columns
         WHERE table_name = 'TeamMember' AND column_name = 'inviteLinkId'`;
       expect(columns).toEqual([{ data_type: 'text', is_nullable: 'YES', column_default: null }]);
+    });
+
+    it('TeamMember.inviteLinkId tiene índice (el SET NULL de la FK no recorre la tabla)', async () => {
+      const indexes = await prisma.$queryRaw<{ indexdef: string }[]>`
+        SELECT indexdef FROM pg_indexes WHERE tablename = 'TeamMember' AND indexname = 'TeamMember_inviteLinkId_idx'`;
+      expect(indexes).toHaveLength(1);
+      expect(indexes[0].indexdef).toContain('("inviteLinkId")');
     });
 
     it('el índice único parcial impide dos enlaces sin anular en el mismo equipo (y permite anulados)', async () => {
@@ -301,6 +362,64 @@ describeIntegration('Invitación por enlace (SCRUM-193, Postgres real)', () => {
       expect((await prisma.team.findUnique({ where: { id: teamId } }))?.archived).toBe(true);
     });
 
+    it('B1: addMember ‖ accept del MISMO usuario, 40 pares: ningún 5xx, ningún deadlock y una sola membresía', async () => {
+      const deadlocksBefore = await deadlocksSoFar();
+      const link = await createLink();
+      const outcomes = new Map<string, number>();
+      for (let i = 0; i < 40; i += 1) {
+        const user = await createUser(`par${i}@int.fenix.test`);
+        const [added, accepted] = await Promise.all([
+          request(app).post(`/api/teams/${teamId}/members`).set('Authorization', bearerFor(captain)).send({ email: user.email }),
+          // HTTP real en los dos lados: el rate limit de aceptar es por usuario y cada par usa uno distinto.
+          accept(link.token, user),
+        ]);
+        expect(added.status).toBeLessThan(500);
+        expect(accepted.status).toBe(200);
+        expect([201, 409]).toContain(added.status);
+        // Exactamente uno de los dos hizo el alta.
+        expect(accepted.body.data.alreadyMember).toBe(added.status === 201);
+        expect(await prisma.teamMember.count({ where: { teamId, userId: user.id } })).toBe(1);
+        const key = `add ${added.status} + accept alreadyMember=${accepted.body.data.alreadyMember}`;
+        outcomes.set(key, (outcomes.get(key) ?? 0) + 1);
+      }
+      expect(await deadlocksSoFar()).toBe(deadlocksBefore);
+      expect([...outcomes.values()].reduce((a, b) => a + b, 0)).toBe(40);
+    });
+
+    it('B1: alta de addMember SIN commitear + aceptar → la aceptación NO espera el lock del equipo, espera la tupla y responde alreadyMember (rama P2002 real)', async () => {
+      const link = await createLink();
+      const linkRow = await prisma.teamInviteLink.findUniqueOrThrow({ where: { token: link.token } });
+      const held = await holdMemberInsertUncommitted(teamId, world.outsider.id);
+      let pending: { response: Promise<request.Response>; waited: boolean };
+      try {
+        pending = await startAndWaitForLock(accept(link.token, world.outsider), memberInsertWaiters);
+      } finally {
+        await held.commit();
+      }
+      const res = await pending.response;
+      expect(pending.waited).toBe(true);
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({ teamId, alreadyMember: true });
+      const rows = (await membersOf(teamId)).filter((m) => m.userId === world.outsider.id);
+      // Una sola fila, y es la de addMember (sin inviteLinkId): no figura como "entró por enlace".
+      expect(rows).toEqual([{ userId: world.outsider.id, role: 'jugador', inviteLinkId: null }]);
+      expect(linkRow.revokedAt).toBeNull();
+    });
+
+    it('N2: si el punto de conexión de notificaciones lanza dentro de la transacción, el alta se revierte', async () => {
+      class FailingService extends InvitesService {
+        protected override async onMemberJoined(): Promise<void> {
+          throw new Error('notificaciones caídas');
+        }
+      }
+      const link = await createLink();
+      const failing = new FailingService({ appBaseUrl: APP_URL });
+      await expect(failing.accept(world.outsider.id, link.token)).rejects.toThrow('notificaciones caídas');
+      expect((await membersOf(teamId)).some((m) => m.userId === world.outsider.id)).toBe(false);
+      // Reintento con el servicio normal: entra.
+      expect((await accept(link.token, world.outsider)).body.data).toEqual({ teamId, alreadyMember: false });
+    });
+
     it('archivar (endpoint real) en carrera con aceptar: nunca queda un alta posterior al archivado', async () => {
       for (let i = 0; i < ITERATIONS; i += 1) {
         await resetDatabase();
@@ -386,6 +505,61 @@ describeIntegration('Invitación por enlace (SCRUM-193, Postgres real)', () => {
         expect(joined).toBe(accepted.status === 200);
         expect(await prisma.teamInviteLink.count({ where: { teamId, revokedAt: null } })).toBe(1);
       }
+    });
+  });
+
+  describe('M2: quitar a un miembro anula el enlace vigente', () => {
+    it('el expulsado no puede volver a entrar con el mismo enlace; el capitán obtiene uno nuevo', async () => {
+      const link = await createLink();
+      expect((await accept(link.token, world.outsider)).body.data.alreadyMember).toBe(false);
+      const removed = await request(app)
+        .delete(`/api/teams/${teamId}/members/${world.outsider.id}`)
+        .set('Authorization', bearerFor(captain));
+      expect(removed.status).toBe(204);
+      const back = await accept(link.token, world.outsider);
+      expect(back.status).toBe(410);
+      expect(back.body.errors[0].code).toBe('INVITE_REVOKED');
+      expect((await membersOf(teamId)).some((m) => m.userId === world.outsider.id)).toBe(false);
+      expect((await request(app).get(base()).set('Authorization', bearerFor(captain))).body.data.link).toBeNull();
+      const fresh = await createLink();
+      expect(fresh.token).not.toBe(link.token);
+      expect(await prisma.teamInviteLink.count({ where: { teamId, revokedAt: null } })).toBe(1);
+    });
+
+    it('un 404 al quitar (no era miembro) no anula el enlace', async () => {
+      const link = await createLink();
+      const res = await request(app)
+        .delete(`/api/teams/${teamId}/members/${world.outsider.id}`)
+        .set('Authorization', bearerFor(captain));
+      expect(res.status).toBe(404);
+      expect((await request(app).get(`/api/invites/${link.token}`)).status).toBe(200);
+    });
+
+    it('quitar a J en carrera con que X acepte y con rotar: sin 5xx ni deadlock; X entra solo si aceptó antes de la anulación', async () => {
+      const deadlocksBefore = await deadlocksSoFar();
+      for (let i = 0; i < ITERATIONS; i += 1) {
+        await resetDatabase();
+        world = await seedWorld();
+        teamId = world.rivalTeamId;
+        captain = world.rivalCaptain;
+        const link = await createLink();
+        const [removed, accepted, rotated] = await Promise.all([
+          request(app).delete(`/api/teams/${teamId}/members/${world.rivalPlayer.id}`).set('Authorization', bearerFor(captain)),
+          accept(link.token, world.outsider),
+          i % 2 === 0
+            ? request(app).post(`${base()}/rotate`).set('Authorization', bearerFor(captain))
+            : request(app).post(base()).set('Authorization', bearerFor(captain)),
+        ]);
+        expect(removed.status).toBe(204);
+        expect(rotated.status).toBe(200);
+        expect([200, 410]).toContain(accepted.status);
+        const joined = (await membersOf(teamId)).some((m) => m.userId === world.outsider.id);
+        expect(joined).toBe(accepted.status === 200);
+        // El enlace original quedó anulado y hay a lo sumo uno vigente.
+        expect((await prisma.teamInviteLink.findUniqueOrThrow({ where: { token: link.token } })).revokedAt).not.toBeNull();
+        expect(await prisma.teamInviteLink.count({ where: { teamId, revokedAt: null } })).toBeLessThanOrEqual(1);
+      }
+      expect(await deadlocksSoFar()).toBe(deadlocksBefore);
     });
   });
 

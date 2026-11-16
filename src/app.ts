@@ -126,6 +126,11 @@ export interface AppOptions {
   trustProxy?: number;
   /** SCRUM-14: verificador de ID tokens de Google (null = login con Google desactivado). */
   googleVerifier?: GoogleVerifier | null;
+  /**
+   * SCRUM-193: origen de la app web para los enlaces de invitación (`APP_BASE_URL`).
+   * null/ausente = primer origen de `corsOrigins`.
+   */
+  appBaseUrl?: string | null;
 }
 
 /**
@@ -183,9 +188,12 @@ export function createApp(options: AppOptions = {}): express.Express {
   app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // SCRUM-193 (contrato SCRUM-192 §1): invitación por enlace. `url` del enlace =
-  // `<origen de la app>/i/<token>`; el origen es el PRIMERO de CORS_ORIGINS (el
-  // frontend; obligatorio en producción), así no hace falta otra variable de entorno.
-  const inviteOptions = { jwtSecret: options.jwtSecret ?? '', appBaseUrl: corsOrigins[0] ?? DEFAULT_CORS_ORIGIN };
+  // `<origen de la app>/i/<token>`. El origen sale de APP_BASE_URL si está definida; si no,
+  // del primer origen de CORS_ORIGINS (con un solo origen, que es el caso normal, coinciden).
+  const inviteOptions = {
+    jwtSecret: options.jwtSecret ?? '',
+    appBaseUrl: options.appBaseUrl ?? corsOrigins[0] ?? DEFAULT_CORS_ORIGIN,
+  };
   // Rutas del capitán: van ANTES de teamsRouter y solo atienden /:teamId/invite-link…
   app.use('/api/teams', teamInviteLinkRouter(inviteOptions));
   // Vista pública (sin sesión) y aceptación (con sesión) por token.

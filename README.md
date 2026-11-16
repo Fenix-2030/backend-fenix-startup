@@ -48,8 +48,14 @@ códigos de error van en `errors[0].code`.
 | `POST /api/invites/:token/accept` | con sesión | idempotente; 10/min por usuario |
 
 - Errores de `/api/invites`: `404 INVITE_NOT_FOUND`, `410 INVITE_EXPIRED`, `410 INVITE_REVOKED`, `409 TEAM_FULL`.
-- `url` = `<primer origen de CORS_ORIGINS>/i/<token>`: el primer origen debe ser el de la app web.
+- `url` = `<APP_BASE_URL>/i/<token>`. `APP_BASE_URL` es opcional (origen http/https sin path); si no
+  está, se usa el primer origen de `CORS_ORIGINS`. Defínela cuando `CORS_ORIGINS` tenga más de un origen.
 - El equipo hoy no tiene tope de plantel: `slotsLeft` y `maxMembers` salen en `null` y `TEAM_FULL` no
-  se emite (ver `TEAM_MAX_MEMBERS` en `src/modules/invites/rules.ts`).
+  se emite (ver `TEAM_MAX_MEMBERS` en `src/modules/invites/rules.ts`). **Pendiente de producto**: la
+  parte del AC-3 "el enlace vence al completar cupos" no ocurre mientras no se defina un tope de
+  plantel; hasta entonces el enlace solo vence a los 7 días o al anularse.
+- Quitar a un miembro del equipo anula el enlace vigente (así no puede volver a entrar con él); el
+  capitán obtiene uno nuevo con `POST …/invite-link`.
+- Ninguna de las cinco rutas se cachea (`Cache-Control: no-store`).
 - El token (256 bits) se guarda en claro en `team_invite_links` porque el capitán debe poder recuperar
   el enlace vigente; trátalo como dato sensible en respaldos y consultas.

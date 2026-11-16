@@ -17,70 +17,32 @@ import { bearer, createTestApp, seedUser, type TestUser } from '../../helpers/te
 import {
   __rawLockLog,
   __resetMockPrisma,
+  __seedInviteLink,
   __seedTeam,
   __seedTeamComunas,
   __seedTeamMember,
+  __storedInviteLinks,
   __storedTeamMembers,
   __transactionOptions,
+  type StoredInviteLink,
 } from '../../helpers/prismaMock';
 
 /**
  * SCRUM-193 · capa HTTP y servicio de la invitación por enlace con Prisma
- * stubbeado. `teamInviteLink` no se emula en el mock compartido: acá se usa un
- * store mínimo en memoria. Las garantías reales (índice único parcial, locks,
+ * stubbeado (`teamInviteLink` se emula en memoria en tests/helpers/prismaMock).
+ * Las garantías reales (índice único parcial, locks,
  * concurrencia, FKs) se prueban en tests/integration/invites*.int.test.ts.
  */
 const NOW = new Date('2026-11-16T12:00:00.000Z');
 const APP_URL = 'http://localhost:5173';
 
-interface LinkRow {
-  id: string;
-  teamId: string;
-  token: string;
-  createdById: string;
-  expiresAt: Date;
-  revokedAt: Date | null;
-  createdAt: Date;
-}
+type LinkRow = StoredInviteLink;
 
-type LinkWhere = { id?: string; token?: string; teamId?: string; revokedAt?: null; expiresAt?: { gt: Date } };
-
-let links: LinkRow[] = [];
-
-function matches(row: LinkRow, where: LinkWhere): boolean {
-  return (
-    (where.id === undefined || row.id === where.id) &&
-    (where.token === undefined || row.token === where.token) &&
-    (where.teamId === undefined || row.teamId === where.teamId) &&
-    (where.revokedAt === undefined || row.revokedAt === null) &&
-    (where.expiresAt === undefined || row.expiresAt.getTime() > where.expiresAt.gt.getTime())
-  );
-}
-
-const teamInviteLink = {
-  findFirst: jest.fn(async (args: { where: LinkWhere }) => links.find((row) => matches(row, args.where)) ?? null),
-  findUnique: jest.fn(async (args: { where: LinkWhere; include?: { team?: boolean } }) => {
-    const row = links.find((candidate) => matches(candidate, args.where));
-    if (!row) {
-      return null;
-    }
-    return args.include?.team ? { ...row, team: await prisma.team.findUnique({ where: { id: row.teamId } }) } : row;
-  }),
-  update: jest.fn(async (args: { where: { id: string }; data: Partial<LinkRow> }) => {
-    const row = links.find((candidate) => candidate.id === args.where.id) as LinkRow;
-    Object.assign(row, args.data);
-    return row;
-  }),
-  create: jest.fn(async (args: { data: Omit<LinkRow, 'id' | 'revokedAt'> }) => {
-    const row: LinkRow = { id: `link-${links.length + 1}`, revokedAt: null, ...args.data };
-    links.push(row);
-    return row;
-  }),
-};
+/** Vista viva del store de enlaces del mock compartido (se vacía en `__resetMockPrisma`). */
+const links = __storedInviteLinks();
 
 function seedLink(teamId: string, overrides: Partial<LinkRow> = {}): LinkRow {
-  const row: LinkRow = {
-    id: `link-${links.length + 1}`,
+  return __seedInviteLink({
     teamId,
     token: generateInviteToken(),
     createdById: 'creator',
@@ -88,9 +50,7 @@ function seedLink(teamId: string, overrides: Partial<LinkRow> = {}): LinkRow {
     expiresAt: inviteExpiresAt(NOW),
     revokedAt: null,
     ...overrides,
-  };
-  links.push(row);
-  return row;
+  });
 }
 
 const captainFindFirst = jest.fn();
@@ -106,11 +66,8 @@ describe('Invitación por enlace (SCRUM-193)', () => {
   beforeEach(async () => {
     __resetMockPrisma();
     jest.restoreAllMocks();
-    links = [];
-    Object.values(teamInviteLink).forEach((fn) => fn.mockClear());
     captainFindFirst.mockReset().mockResolvedValue({ user: { nombre: 'Capi' } });
     matchFindFirst.mockReset().mockResolvedValue(null);
-    Object.assign(prisma, { teamInviteLink });
     Object.assign(prisma.teamMember, { findFirst: captainFindFirst });
     jest.spyOn(prisma.match, 'findFirst').mockImplementation(matchFindFirst);
     jest.spyOn(clock, 'now').mockReturnValue(NOW);
@@ -207,9 +164,9 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       expect(links.filter((row) => row.revokedAt === null)).toHaveLength(1);
     });
 
-    it('corre en UNA transacción: lock_timeout, FOR UPDATE del equipo y opciones explícitas', async () => {
+    it('corre en UNA transacción: lock_timeout, FOR NO KEY UPDATE del equipo y opciones explícitas', async () => {
       await request(app).post(base()).set('Authorization', bearer(captain));
-      expect(__rawLockLog()).toEqual(['team:update']);
+      expect(__rawLockLog()).toEqual(['team:nokeyupdate']);
       expect(__transactionOptions()).toEqual([{ maxWait: 5000, timeout: 10000 }]);
     });
 
@@ -240,7 +197,35 @@ describe('Invitación por enlace (SCRUM-193)', () => {
   });
 
   describe('url del enlace y defensas', () => {
-    it('usa el PRIMER origen de CORS como origen de la app', async () => {
+    it('APP_BASE_URL (appBaseUrl) manda sobre el primer origen de CORS', async () => {
+      const custom = createApp({
+        jwtSecret: TEST_JWT_SECRET,
+        corsOrigins: ['https://preview.fenix.cl', 'https://app.fenix.cl'],
+        appBaseUrl: 'https://app.fenix.cl',
+      });
+      const res = await request(custom).post(base()).set('Authorization', bearer(captain));
+      expect(res.body.data.url).toBe(`https://app.fenix.cl/i/${res.body.data.token}`);
+    });
+
+    it('las tres rutas del capitán responden Cache-Control: no-store (llevan el token), también en 401/403', async () => {
+      jest.spyOn(prisma.teamMember, 'findMany').mockResolvedValue([]);
+      const responses = [
+        await request(app).post(base()).set('Authorization', bearer(captain)),
+        await request(app).get(base()).set('Authorization', bearer(captain)),
+        await request(app).post(`${base()}/rotate`).set('Authorization', bearer(captain)),
+        await request(app).get(base()),
+        await request(app).get(base()).set('Authorization', bearer(player)),
+      ];
+      expect(responses.map((res) => res.status)).toEqual([200, 200, 200, 401, 403]);
+      for (const res of responses) {
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+      // No se filtra a las demás rutas de /api/teams.
+      const detail = await request(app).get(`/api/teams/${teamId}`).set('Authorization', bearer(captain));
+      expect(detail.headers['cache-control']).toBeUndefined();
+    });
+
+    it('sin APP_BASE_URL usa el PRIMER origen de CORS como origen de la app', async () => {
       const custom = createApp({ jwtSecret: TEST_JWT_SECRET, corsOrigins: ['https://app.fenix.cl', 'https://otro.fenix.cl'] });
       const res = await request(custom).post(base()).set('Authorization', bearer(captain));
       expect(res.body.data.url).toBe(`https://app.fenix.cl/i/${res.body.data.token}`);
@@ -322,7 +307,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       seedLink(teamId, { revokedAt: NOW });
       const revoked = await request(app).get(base()).set('Authorization', bearer(captain));
       expect(revoked.body.data.link).toBeNull();
-      links = [];
+      links.length = 0;
       seedLink(teamId, { expiresAt: NOW });
       const expired = await request(app).get(base()).set('Authorization', bearer(captain));
       expect(expired.body.data.link).toBeNull();
@@ -392,10 +377,10 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       };
       const unknown = await request(app).get(`/api/invites/${generateInviteToken()}`);
       const archived = await request(app).get(`/api/invites/${archivedLink.token}`);
-      teamInviteLink.findUnique.mockClear();
+      const findUnique = jest.spyOn(prisma.teamInviteLink, 'findUnique');
       const malformed = await request(app).get('/api/invites/abc');
       const tooLong = await request(app).get(`/api/invites/${'a'.repeat(44)}`);
-      expect(teamInviteLink.findUnique).not.toHaveBeenCalled();
+      expect(findUnique).not.toHaveBeenCalled();
       for (const res of [unknown, archived, malformed, tooLong]) {
         expect(res.status).toBe(404);
         expect(res.body).toEqual(expected);
@@ -434,7 +419,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       }
     });
 
-    it('agrega al usuario como jugador con inviteLinkId, bajo FOR UPDATE del equipo', async () => {
+    it('agrega al usuario como jugador con inviteLinkId, bajo FOR NO KEY UPDATE del equipo (nunca FOR UPDATE: deadlock con addMember)', async () => {
       const link = seedLink(teamId);
       const create = jest.spyOn(prisma.teamMember, 'create');
       const res = await accept(link.token, outsider);
@@ -443,7 +428,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       expect(res.body).toEqual({ status: 'success', data: { teamId, alreadyMember: false } });
       expect(create).toHaveBeenCalledWith({ data: { teamId, userId: outsider.id, role: 'jugador', inviteLinkId: link.id } });
       expect(__storedTeamMembers().find((m) => m.userId === outsider.id)).toMatchObject({ teamId, role: 'jugador' });
-      expect(__rawLockLog()).toEqual(['team:update']);
+      expect(__rawLockLog()).toEqual(['team:nokeyupdate']);
       expect(__transactionOptions()).toEqual([{ maxWait: 5000, timeout: 10000 }]);
     });
 
@@ -493,7 +478,10 @@ describe('Invitación por enlace (SCRUM-193)', () => {
 
     it('404 si el enlace desaparece entre la búsqueda y el lock', async () => {
       const link = seedLink(teamId);
-      teamInviteLink.findUnique.mockImplementationOnce(async () => ({ id: link.id, teamId }) as never).mockImplementationOnce(async () => null);
+      jest
+        .spyOn(prisma.teamInviteLink, 'findUnique')
+        .mockResolvedValueOnce({ id: link.id, teamId } as never)
+        .mockResolvedValueOnce(null as never);
       const res = await accept(link.token, outsider);
       expect(res.status).toBe(404);
       expect(res.body.errors[0].code).toBe('INVITE_NOT_FOUND');
@@ -566,19 +554,76 @@ describe('Invitación por enlace (SCRUM-193)', () => {
 
   describe('punto de conexión de notificaciones (SCRUM-195)', () => {
     class SpyService extends InvitesService {
-      events: MemberJoinedViaInviteEvent[] = [];
-      protected override async onMemberJoined(event: MemberJoinedViaInviteEvent): Promise<void> {
-        this.events.push(event);
+      calls: Array<{ tx: unknown; event: MemberJoinedViaInviteEvent; memberAlreadyInserted: boolean }> = [];
+      failWith: Error | null = null;
+      protected override async onMemberJoined(tx: never, event: MemberJoinedViaInviteEvent): Promise<void> {
+        const inserted = __storedTeamMembers().some((m) => m.teamId === event.teamId && m.userId === event.userId);
+        this.calls.push({ tx, event, memberAlreadyInserted: inserted });
+        if (this.failWith) {
+          throw this.failWith;
+        }
       }
     }
 
-    it('onMemberJoined se llama una vez por alta real y nunca en alreadyMember', async () => {
+    it('se llama DENTRO de la transacción (recibe el tx), después del alta, una vez por alta real y nunca en alreadyMember', async () => {
       const link = seedLink(teamId);
       const service = new SpyService({ appBaseUrl: APP_URL });
       await service.accept(outsider.id, link.token);
       await service.accept(outsider.id, link.token);
       await service.accept(player.id, link.token);
-      expect(service.events).toEqual([{ teamId, userId: outsider.id, inviteLinkId: link.id }]);
+      expect(service.calls).toHaveLength(1);
+      expect(service.calls[0].event).toEqual({ teamId, userId: outsider.id, inviteLinkId: link.id });
+      expect(service.calls[0].memberAlreadyInserted).toBe(true);
+      // El mock corre la transacción sobre el propio cliente: el tx recibido es ese cliente.
+      expect(service.calls[0].tx).toBe(prisma);
+    });
+
+    it('no se llama cuando el alta la hizo addMember en paralelo (rama P2002)', async () => {
+      const link = seedLink(teamId);
+      const service = new SpyService({ appBaseUrl: APP_URL });
+      jest.spyOn(prisma.teamMember, 'create').mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+      await expect(service.accept(outsider.id, link.token)).resolves.toEqual({ teamId, alreadyMember: true });
+      expect(service.calls).toHaveLength(0);
+    });
+
+    it('si el hook lanza, la aceptación falla con ese error (en Postgres real la transacción revierte el alta)', async () => {
+      const link = seedLink(teamId);
+      const service = new SpyService({ appBaseUrl: APP_URL });
+      service.failWith = new Error('notificaciones caídas');
+      await expect(service.accept(outsider.id, link.token)).rejects.toThrow('notificaciones caídas');
+    });
+  });
+
+  describe('M2: quitar a un miembro anula el enlace vigente', () => {
+    it('DELETE /members/:userId → el enlace queda anulado y ya no sirve; el capitán obtiene otro', async () => {
+      const link = seedLink(teamId);
+      const removed = await request(app).delete(`/api/teams/${teamId}/members/${player.id}`).set('Authorization', bearer(captain));
+      expect(removed.status).toBe(204);
+      expect(link.revokedAt).toEqual(NOW);
+      const back = await request(app).post(`/api/invites/${link.token}/accept`).set('Authorization', bearer(player));
+      expect(back.status).toBe(410);
+      expect(back.body.errors[0].code).toBe('INVITE_REVOKED');
+      expect(__storedTeamMembers().some((m) => m.userId === player.id)).toBe(false);
+      const fresh = await request(app).post(base()).set('Authorization', bearer(captain));
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.data.token).not.toBe(link.token);
+    });
+
+    it('si no se quitó a nadie (404 / 409), el enlace sigue vigente', async () => {
+      const link = seedLink(teamId);
+      const missing = await request(app).delete(`/api/teams/${teamId}/members/${outsider.id}`).set('Authorization', bearer(captain));
+      expect(missing.status).toBe(404);
+      const self = await request(app).delete(`/api/teams/${teamId}/members/${captain.id}`).set('Authorization', bearer(captain));
+      expect(self.status).toBe(409);
+      expect(link.revokedAt).toBeNull();
+    });
+
+    it('solo anula el enlace de ESE equipo', async () => {
+      const otherTeam = __seedTeam({ name: 'Otro', sport: 'futbol' }).id;
+      const other = seedLink(otherTeam);
+      seedLink(teamId);
+      await request(app).delete(`/api/teams/${teamId}/members/${player.id}`).set('Authorization', bearer(captain));
+      expect(other.revokedAt).toBeNull();
     });
   });
 });

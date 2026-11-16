@@ -69,6 +69,7 @@ model TeamMember {
 
   @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
   @@index([userId])
+  @@index([inviteLinkId]) // SCRUM-193: el SET NULL de la FK no recorre toda la tabla
 }
 
 // SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los

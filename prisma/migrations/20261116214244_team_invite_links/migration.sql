@@ -1,7 +1,7 @@
 -- SCRUM-193 (épica SCRUM-192): invitación al equipo por enlace.
 --
 -- Aditiva: 1 tabla NUEVA ("team_invite_links") con sus índices y FK, y 1 columna
--- NUEVA nullable sin default en "TeamMember" ("inviteLinkId", con FK SET NULL).
+-- NUEVA nullable sin default en "TeamMember" ("inviteLinkId", con FK SET NULL e índice).
 -- No modifica ni reescribe filas existentes (ADD COLUMN nullable sin default es
 -- solo de catálogo). El código anterior ignora la tabla y la columna.
 --
@@ -51,6 +51,10 @@ CREATE UNIQUE INDEX "team_invite_links_token_key" ON "team_invite_links"("token"
 
 -- CreateIndex
 CREATE INDEX "team_invite_links_teamId_idx" ON "team_invite_links"("teamId");
+
+-- CreateIndex (para el ON DELETE SET NULL de "TeamMember_inviteLinkId_fkey"; la columna recién
+-- creada es toda NULL, así que construirlo es inmediato).
+CREATE INDEX "TeamMember_inviteLinkId_idx" ON "TeamMember"("inviteLinkId");
 
 -- CreateIndex (parcial, solo en SQL): un enlace sin anular por equipo.
 CREATE UNIQUE INDEX "team_invite_links_one_active_per_team" ON "team_invite_links"("teamId") WHERE "revokedAt" IS NULL;

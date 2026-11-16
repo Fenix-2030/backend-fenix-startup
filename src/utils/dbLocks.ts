@@ -18,6 +18,19 @@ import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
  *   1. filas de Team (varias: siempre ordenadas por id)
  *   2. filas de TeamMember (membresía del solicitante)
  *   3. filas de matches (varias: ordenadas por id)
+ *   4. filas de team_invite_links (SCRUM-193: anular/crear el enlace del equipo)
+ *
+ * SCRUM-193 (review, B1): quien INSERTA en una tabla con FK a "Team" teniendo
+ * el equipo bloqueado (aceptar una invitación da de alta un TeamMember) debe
+ * usar `lockTeamForNoKeyUpdate`, NO `lockTeamForUpdate`. Todo INSERT con FK a
+ * "Team" toma `FOR KEY SHARE` sobre el equipo, que choca con `FOR UPDATE` pero
+ * no con `FOR NO KEY UPDATE`. Con `FOR UPDATE`, un `addMember` concurrente
+ * (INSERT en autocommit, sin lock previo) dejaba su tupla en el índice único
+ * (teamId, userId), quedaba esperando el `FOR KEY SHARE` de su FK, y la
+ * aceptación quedaba esperando esa tupla: ciclo → 40P01 → 500.
+ * `FOR NO KEY UPDATE` sigue chocando con `FOR UPDATE` (archivar, editar),
+ * `FOR SHARE` (transferir capitanía, quitar miembro, partidos) y con otro
+ * `FOR NO KEY UPDATE` (otra aceptación, crear/rotar enlace).
  *
  * Todas estas funciones deben llamarse con el `tx` de una interactive
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.
@@ -56,6 +69,19 @@ export async function lockTeamsShared(tx: Tx, teamIds: string[]): Promise<Locked
 export async function lockTeamForUpdate(tx: Tx, teamId: string): Promise<LockedTeamRow | null> {
   const rows = await tx.$queryRaw<LockedTeamRow[]>(
     Prisma.sql`SELECT "id", "archived" FROM "Team" WHERE "id" = ${teamId} FOR UPDATE`,
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Lock exclusivo SIN bloquear la clave (FOR NO KEY UPDATE) de un equipo; `null`
+ * si no existe. Es el lock de equipo para transacciones que insertan filas con
+ * FK a "Team" (ver nota SCRUM-193 arriba): serializa contra archivar, rotar el
+ * enlace y otras aceptaciones, sin frenar los `FOR KEY SHARE` de las FK.
+ */
+export async function lockTeamForNoKeyUpdate(tx: Tx, teamId: string): Promise<LockedTeamRow | null> {
+  const rows = await tx.$queryRaw<LockedTeamRow[]>(
+    Prisma.sql`SELECT "id", "archived" FROM "Team" WHERE "id" = ${teamId} FOR NO KEY UPDATE`,
   );
   return rows[0] ?? null;
 }

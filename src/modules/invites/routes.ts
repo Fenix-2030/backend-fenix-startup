@@ -67,7 +67,7 @@ function parseInviteToken(raw: string): string {
   return raw;
 }
 
-/** El token viaja en la URL: ninguna respuesta de estas rutas se cachea. */
+/** El token viaja en la URL o en el cuerpo: ninguna respuesta de estas rutas se cachea. */
 function noStore(_req: Request, res: Response, next: NextFunction): void {
   res.set('Cache-Control', 'no-store');
   next();
@@ -84,23 +84,26 @@ export function teamInviteLinkRouter(options: InvitesRouterOptions): Router {
   const service = new InvitesService(options);
   const auth = requireAuth(options.jwtSecret);
   const manageLimiter = createUserRateLimiter(INVITE_MANAGE_RATE_LIMIT);
+  // Las tres respuestas llevan el token: tampoco se cachean (review de seguridad, B1). Se aplica
+  // por ruta y no con `router.use`, para no agregar la cabecera a las demás rutas de /api/teams.
+  const guards = [noStore, auth];
 
   // GET /api/teams/:teamId/invite-link → 200 { link: InviteLink|null, joined: [{ userId, name, joinedAt }] }
-  router.get('/:teamId/invite-link', auth, asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:teamId/invite-link', guards, asyncHandler(async (req: Request, res: Response) => {
     const teamId = parseTeamId(req.params.teamId);
     const view = await service.getForCaptain(authenticatedUserId(req), teamId);
     res.status(200).json({ status: 'success', data: view });
   }));
 
   // POST /api/teams/:teamId/invite-link → 200 InviteLink (el vigente si existe; si no, crea uno)
-  router.post('/:teamId/invite-link', auth, manageLimiter, asyncHandler(async (req: Request, res: Response) => {
+  router.post('/:teamId/invite-link', guards, manageLimiter, asyncHandler(async (req: Request, res: Response) => {
     const teamId = parseTeamId(req.params.teamId);
     const link = await service.createOrGet(authenticatedUserId(req), teamId);
     res.status(200).json({ status: 'success', data: link });
   }));
 
   // POST /api/teams/:teamId/invite-link/rotate → 200 InviteLink (anula el anterior y crea otro)
-  router.post('/:teamId/invite-link/rotate', auth, manageLimiter, asyncHandler(async (req: Request, res: Response) => {
+  router.post('/:teamId/invite-link/rotate', guards, manageLimiter, asyncHandler(async (req: Request, res: Response) => {
     const teamId = parseTeamId(req.params.teamId);
     const link = await service.rotate(authenticatedUserId(req), teamId);
     res.status(200).json({ status: 'success', data: link });

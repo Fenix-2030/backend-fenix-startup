@@ -2,7 +2,7 @@ import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
 import { INVALID_SESSION_MESSAGE } from '../../middleware/requireAuth';
 import { clock } from '../../utils/clock';
-import { lockTeamForUpdate, setLockTimeout } from '../../utils/dbLocks';
+import { lockTeamForNoKeyUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { teamsComunas } from '../comunas/service';
 import {
@@ -47,14 +47,18 @@ export interface MemberJoinedViaInviteEvent {
  * Invitación por enlace (SCRUM-193). Autorización y carreras:
  * - Rutas del capitán: 404 plano si no soy miembro, el equipo no existe o está
  *   archivado (sin enumeración de equipos); 403 si soy miembro y no capitán.
- * - Crear/rotar: UNA transacción con `FOR UPDATE` del equipo (orden global de
- *   dbLocks: Team → TeamMember) y lock de mi capitanía; así hay a lo sumo un
- *   enlace sin anular por equipo (además lo garantiza el índice único parcial
- *   `team_invite_links_one_active_per_team`).
- * - Aceptar: UNA transacción con `FOR UPDATE` del equipo. Bajo ese lock se
- *   re-verifican `archived`, la vigencia del enlace y los cupos, y recién ahí
- *   se inserta la membresía: ni un archivado ni una rotación ni otra aceptación
- *   concurrente pueden colarse (hallazgo de la ronda 3 sobre `addMember`).
+ * - Crear/rotar: UNA transacción con `FOR NO KEY UPDATE` del equipo (orden
+ *   global de dbLocks: Team → TeamMember → team_invite_links) y lock de mi
+ *   capitanía; así hay a lo sumo un enlace sin anular por equipo (además lo
+ *   garantiza el índice único parcial `team_invite_links_one_active_per_team`).
+ * - Aceptar: UNA transacción con `FOR NO KEY UPDATE` del equipo. Bajo ese lock
+ *   se re-verifican `archived`, la vigencia del enlace y los cupos, y recién
+ *   ahí se inserta la membresía: ni un archivado (`FOR UPDATE`), ni una
+ *   rotación o un "quitar miembro" (que anula el enlace bajo `FOR SHARE`), ni
+ *   otra aceptación pueden colarse (hallazgo de la ronda 3 sobre `addMember`).
+ *   NO se usa `FOR UPDATE`: chocaría con el `FOR KEY SHARE` de la FK de un
+ *   `addMember` concurrente y cerraría un ciclo (deadlock 40P01; ver dbLocks).
+ *   Ese `addMember` simultáneo del mismo usuario llega acá como P2002.
  */
 export class InvitesService {
   private readonly appBaseUrl: string;
@@ -96,7 +100,7 @@ export class InvitesService {
     await this.requireCaptain(userId, teamId);
     return prisma.$transaction(async (tx) => {
       await setLockTimeout(tx);
-      const team = await lockTeamForUpdate(tx, teamId);
+      const team = await lockTeamForNoKeyUpdate(tx, teamId);
       if (!team || team.archived) {
         throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
       }
@@ -174,7 +178,7 @@ export class InvitesService {
   /**
    * Acepta la invitación: agrega al usuario como `jugador`. Idempotente
    * (`alreadyMember: true` si ya era miembro, sin escribir). Orden bajo el
-   * `FOR UPDATE` del equipo: archivado → 404; vencido/anulado → 410; ya
+   * `FOR NO KEY UPDATE` del equipo: archivado → 404; vencido/anulado → 410; ya
    * miembro → 200; sin cupos → 409; si no, alta con `inviteLinkId`.
    */
   async accept(userId: string, token: string): Promise<AcceptInviteView> {
@@ -187,11 +191,11 @@ export class InvitesService {
     try {
       joined = await prisma.$transaction(async (tx) => {
         await setLockTimeout(tx);
-        const team = await lockTeamForUpdate(tx, teamId);
+        const team = await lockTeamForNoKeyUpdate(tx, teamId);
         if (!team || team.archived) {
           throw inviteNotFound();
         }
-        // Se relee bajo el lock: una rotación concurrente (también FOR UPDATE del equipo) ya commiteó o espera.
+        // Se relee bajo el lock: una rotación (o un quitar-miembro, que anula el enlace) ya commiteó o espera.
         const link = await tx.teamInviteLink.findUnique({ where: { id: inviteLinkId } });
         if (!link) {
           throw inviteNotFound();
@@ -212,29 +216,33 @@ export class InvitesService {
           throw new ApiError(401, INVALID_SESSION_MESSAGE); // token de una cuenta que ya no existe
         }
         await tx.teamMember.create({ data: { teamId, userId, role: 'jugador', inviteLinkId } });
+        await this.onMemberJoined(tx, { teamId, userId, inviteLinkId });
         return true;
       }, TX_OPTIONS);
     } catch (err) {
       if (isUniqueConstraintError(err)) {
-        // `addMember` del capitán (sin lock del equipo) lo agregó en la misma ventana: ya es miembro.
+        // `addMember` del capitán (INSERT sin lock del equipo) commiteó al mismo usuario mientras
+        // esperábamos su tupla en el índice único: ya es miembro (entró por addMember, no por el enlace).
         return { teamId, alreadyMember: true };
       }
       throw err;
-    }
-    if (joined) {
-      await this.onMemberJoined({ teamId, userId, inviteLinkId });
     }
     return { teamId, alreadyMember: !joined };
   }
 
   /**
-   * PUNTO DE CONEXIÓN para SCRUM-195 (notificaciones): acá se emitirá
-   * `TEAM_MEMBER_JOINED` al capitán. Se llama DESPUÉS del commit y solo cuando
-   * hubo un alta real (no en `alreadyMember`). Hoy no hace nada a propósito:
-   * el módulo de notificaciones lo construye otra tarjeta.
+   * PUNTO DE CONEXIÓN para SCRUM-195 (notificaciones). Se llama DENTRO de la
+   * transacción de la aceptación, justo después del alta real (nunca en
+   * `alreadyMember` ni en la rama P2002): la notificación se inserta con el
+   * mismo `tx`, así que o quedan el alta y el aviso, o ninguno (si esto lanza,
+   * se revierte el alta y el usuario puede reintentar). Cuando el módulo esté
+   * en develop, el cuerpo será:
+   *   await notifyTeamCaptain(tx, event.teamId, { type: 'TEAM_MEMBER_JOINED', actorId: event.userId, teamId: event.teamId });
+   * (src/modules/notifications/emitter.ts; nunca se notifica al propio actor).
+   * Hoy no hace nada a propósito.
    */
-  protected async onMemberJoined(_event: MemberJoinedViaInviteEvent): Promise<void> {
-    // SCRUM-195: notifications.emit({ type: 'TEAM_MEMBER_JOINED', … }) — sin notificar al propio actor.
+  protected async onMemberJoined(_tx: Tx, _event: MemberJoinedViaInviteEvent): Promise<void> {
+    // SCRUM-195: sin emisión todavía.
   }
 
   private async slotsLeftOf(db: Tx | typeof prisma, teamId: string): Promise<number | null> {
