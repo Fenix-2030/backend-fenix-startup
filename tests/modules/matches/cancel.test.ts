@@ -137,7 +137,7 @@ describe('DELETE /api/matches/:matchId — cancelación (SCRUM-39, AC-13)', () =
     await request(app).delete(`/api/matches/${match.id}`).set('Authorization', bearer(actors.proposer));
 
     expect(spy).toHaveBeenCalledWith({
-      where: { id: match.id, status: 'propuesto', startAt: { gt: MATCHES_TEST_NOW }, ownerId: actors.proposer.id },
+      where: { id: match.id, status: 'propuesto', closureStatus: null, startAt: { gt: MATCHES_TEST_NOW }, ownerId: actors.proposer.id },
       data: {
         status: 'cancelado',
         cancelledAt: MATCHES_TEST_NOW,

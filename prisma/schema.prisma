@@ -29,6 +29,8 @@ model User {
   posts              Post[]
   postComments       PostComment[]
   postCheers         PostCheer[]
+  /// SCRUM-197: reportes de resultado que cargó como capitán.
+  matchResultReports MatchResultReport[]
 
   @@map("users")
 }
@@ -122,6 +124,16 @@ model Match {
   /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
   lateCancellation Boolean     @default(false)
   posts            Post[]
+  // SCRUM-197: cierre del partido. NULL = sin cerrar. "jugado" | "no_jugado"
+  // (token interno; la API expone PLAYED / NOT_PLAYED). `status` NO cambia: un
+  // partido cerrado sigue "confirmado" (compatibilidad con clientes actuales).
+  // resultHome = goles del equipo side "proponente"; resultAway = del "rival".
+  // CHECK "matches_closure_check" (migración match_closure): coherencia de las 4
+  // columnas y cerrado ⇒ status = 'confirmado' (un cerrado no se cancela).
+  closureStatus    String?
+  resultHome       Int?
+  resultAway       Int?
+  closedAt         DateTime?
 
   @@index([venueId])
   @@index([ownerId])
@@ -149,6 +161,8 @@ model MatchTeam {
   side    String? // "proponente" | "rival" | null (legado)
   match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
   team    Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  /// SCRUM-197: reporte de resultado de este equipo para este partido (0..1).
+  resultReport MatchResultReport?
 
   @@id([matchId, teamId])
   @@index([teamId])
@@ -255,4 +269,32 @@ model PostCheer {
 
   @@id([postId, userId])
   @@map("post_cheers")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-197 (épica SCRUM-192, match-path): cierre del partido.
+// Un reporte de resultado por partido y por equipo: la PK compuesta lo garantiza
+// en la base, y la FK compuesta a match_teams garantiza que el equipo que
+// reporta ES uno de los dos del partido. `home` = goles del equipo side
+// "proponente", `away` = goles del "rival" (orden local/visita del contrato).
+// Prisma no modela CHECK: la migración crea "match_result_reports_shape_check"
+// (notPlayed ⇒ sin marcador; si no, home y away entre 0 y 99).
+// El reporte se puede corregir mientras el partido no esté cerrado; al cerrar
+// queda congelado (el servicio ya no escribe y responde 409).
+// reportedById: SET NULL (el reporte es del equipo, no de la persona).
+model MatchResultReport {
+  matchId      String
+  teamId       String
+  reportedById String?
+  notPlayed    Boolean   @default(false)
+  home         Int?
+  away         Int?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  matchTeam    MatchTeam @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  reportedBy   User?     @relation(fields: [reportedById], references: [id], onDelete: SetNull)
+
+  @@id([matchId, teamId])
+  @@index([reportedById])
+  @@map("match_result_reports")
 }

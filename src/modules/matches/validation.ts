@@ -52,6 +52,8 @@ export interface ListMatchesQuery {
   status: MatchStatus | null;
   /** SCRUM-175: si viene, solo partidos con `startAt >= from` (ausente = sin filtro). */
   from?: Date;
+  /** SCRUM-197: true = solo partidos terminados sin cerrar donde el usuario es capitán. */
+  pendingResult?: boolean;
   limit: number;
   offset: number;
 }
@@ -98,6 +100,11 @@ export const LIMIT_QUERY_ERROR = `El limit debe ser un entero entre 1 y ${MAX_LI
 /** SCRUM-175: texto exacto del contrato (el frontend lo consume en SCRUM-180). */
 export const FROM_QUERY_ERROR = 'from debe ser una fecha ISO 8601';
 export const OFFSET_QUERY_ERROR = 'El offset debe ser un entero mayor o igual a 0';
+/** SCRUM-197 */
+export const PENDING_RESULT_QUERY_ERROR = 'pendingResult debe ser "true" o "false"';
+export const TEAM_A_QUERY_ERROR = 'teamA debe ser un id de equipo válido';
+export const TEAM_B_QUERY_ERROR = 'teamB debe ser un id de equipo válido';
+export const SAME_TEAMS_QUERY_ERROR = 'teamA y teamB deben ser equipos distintos';
 
 function asRecord(body: unknown): Record<string, unknown> {
   return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
@@ -269,13 +276,14 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
 }
 
 /** SCRUM-97: únicos params aceptados por GET /matches. */
-export const LIST_MATCHES_QUERY_PARAMS = ['scope', 'status', 'from', 'limit', 'offset'] as const;
+export const LIST_MATCHES_QUERY_PARAMS = ['scope', 'status', 'from', 'pendingResult', 'limit', 'offset'] as const;
 
 /**
  * Query de GET /matches (SCRUM-39 §7): `scope` (all|received|sent, default
  * all), `status` (enum completo, opcional), `from` (ISO 8601 estricto, opcional,
  * SCRUM-175: filtra `startAt >= from`), `limit` (1..50, default 20) y
- * `offset` (≥0, default 0). Cualquier valor inválido (incluido un param
+ * `offset` (≥0, default 0). SCRUM-197: `pendingResult` ("true" | "false",
+ * opcional; "false" equivale a no enviarlo). Cualquier valor inválido (incluido un param
  * repetido, que Express entrega como array) → 400 con errors[] por campo.
  */
 export function validateListMatchesQuery(query: unknown): ValidationResult<ListMatchesQuery> {
@@ -315,6 +323,15 @@ export function validateListMatchesQuery(query: unknown): ValidationResult<ListM
     }
   }
 
+  let pendingResult = false;
+  if (record.pendingResult !== undefined) {
+    if (record.pendingResult !== 'true' && record.pendingResult !== 'false') {
+      errors.push({ field: 'pendingResult', message: PENDING_RESULT_QUERY_ERROR });
+    } else {
+      pendingResult = record.pendingResult === 'true';
+    }
+  }
+
   const limit = parseBoundedInt(record.limit, DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT);
   if (limit === null) {
     errors.push({ field: 'limit', message: LIMIT_QUERY_ERROR });
@@ -327,5 +344,37 @@ export function validateListMatchesQuery(query: unknown): ValidationResult<ListM
   if (errors.length > 0 || limit === null || offset === null) {
     return { errors, value: null };
   }
-  return { errors: [], value: from === undefined ? { scope, status, limit, offset } : { scope, status, from, limit, offset } };
+  const value: ListMatchesQuery = from === undefined ? { scope, status, limit, offset } : { scope, status, from, limit, offset };
+  // Solo se agrega la clave si se pidió: sin el param el valor es idéntico al previo.
+  return { errors: [], value: pendingResult ? { ...value, pendingResult: true } : value };
+}
+
+export interface HeadToHeadQuery {
+  teamA: string;
+  teamB: string;
+}
+
+/** SCRUM-197: únicos params aceptados por GET /matches/head-to-head. */
+export const HEAD_TO_HEAD_QUERY_PARAMS = ['teamA', 'teamB'] as const;
+
+/**
+ * Query de GET /matches/head-to-head (SCRUM-197): `teamA` y `teamB`
+ * obligatorios, ids válidos y distintos. Param desconocido o repetido → 400.
+ */
+export function validateHeadToHeadQuery(query: unknown): ValidationResult<HeadToHeadQuery> {
+  const shapeErrors = rejectUnknownQuery(query, HEAD_TO_HEAD_QUERY_PARAMS);
+  if (shapeErrors.length > 0) {
+    return { errors: shapeErrors, value: null };
+  }
+  const record = asRecord(query);
+  const teamA = validateId(record.teamA, 'teamA', TEAM_A_QUERY_ERROR);
+  const teamB = validateId(record.teamB, 'teamB', TEAM_B_QUERY_ERROR);
+  const errors: FieldError[] = [...teamA.errors, ...teamB.errors];
+  if (teamA.value === null || teamB.value === null) {
+    return { errors, value: null };
+  }
+  if (teamA.value === teamB.value) {
+    return { errors: [{ field: 'teamB', message: SAME_TEAMS_QUERY_ERROR }], value: null };
+  }
+  return { errors: [], value: { teamA: teamA.value, teamB: teamB.value } };
 }
