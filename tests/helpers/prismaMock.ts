@@ -30,7 +30,7 @@ import { comunasCatalog } from './comunasCatalog';
  * emula: los tests unitarios mockean ese módulo.
  * SCRUM-197: `match` suma las columnas de cierre (closureStatus, resultHome,
  * resultAway, closedAt; el where acepta `closureStatus` y `lte` en fechas) y
- * existe `matchResultReport` (findMany por matchId, findUnique y upsert por la
+ * existe `matchResultReport` (findMany por matchId o `matchId: { in }` desde SCRUM-199, findUnique y upsert por la
  * PK compuesta, con `select`). `$queryRaw` emula además el lock
  * `matches FOR NO KEY UPDATE`. El SQL del cara a cara
  * (src/modules/matches/headToHeadQuery.ts) NO se emula: se stubbea.
@@ -1319,15 +1319,23 @@ const prisma: MockClient = {
 
   matchResultReport: {
     async findMany(args: {
-      where: { matchId: string };
+      where: { matchId: string | { in: string[] } };
       select?: Record<string, boolean>;
     }): Promise<Partial<StoredResultReport>[]> {
       const unsupported = Object.keys(args.where ?? {}).filter((key) => key !== 'matchId');
-      if (unsupported.length > 0 || typeof args.where?.matchId !== 'string') {
-        throw new Error(`prismaMock: matchResultReport.findMany solo soporta where { matchId }`);
+      const wanted = args.where?.matchId;
+      // SCRUM-199: `{ in: [...] }` para el `closure` del listado (una consulta por página).
+      const ids =
+        typeof wanted === 'string'
+          ? [wanted]
+          : wanted !== null && typeof wanted === 'object' && Array.isArray(wanted.in)
+            ? wanted.in
+            : null;
+      if (unsupported.length > 0 || ids === null) {
+        throw new Error(`prismaMock: matchResultReport.findMany solo soporta where { matchId | matchId: { in } }`);
       }
       return [...resultReportsByKey.values()]
-        .filter((report) => report.matchId === args.where.matchId)
+        .filter((report) => ids.includes(report.matchId))
         .map((report) => selectReportFields(report, args.select));
     },
     async findUnique(args: {

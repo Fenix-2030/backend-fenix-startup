@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
-import { setLockTimeout } from '../../utils/dbLocks';
+import { lockMembershipShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { notify, retractCheer } from '../notifications/emitter';
 import { containsOffensiveContent } from './profanity';
@@ -32,6 +32,11 @@ export const NOT_IN_AUDIENCE_CODE = 'NOT_IN_AUDIENCE';
 export const NOT_IN_AUDIENCE_MESSAGE = 'Solo puedes publicar en tus comunas o en equipos activos que integras';
 export const POST_NOT_FOUND_MESSAGE = 'Publicación no encontrada';
 export const MATCH_NOT_FOUND_MESSAGE = 'Partido no encontrado';
+/** SCRUM-199: códigos y textos del partido adjunto (van en `errors[0].code`). */
+export const MATCH_NOT_PLAYED_CODE = 'MATCH_NOT_PLAYED';
+export const MATCH_NOT_PLAYED_MESSAGE = 'Solo se publica el resultado de un partido confirmado como jugado';
+export const NOT_MATCH_CAPTAIN_CODE = 'NOT_MATCH_CAPTAIN';
+export const NOT_MATCH_CAPTAIN_MESSAGE = 'Solo los capitanes de los dos equipos pueden publicar este resultado';
 export const CANNOT_DELETE_POST_MESSAGE = 'Solo el autor o el capitán del equipo pueden borrar esta publicación';
 export const COMMENT_NOT_FOUND_MESSAGE = 'Comentario no encontrado';
 export const CANNOT_DELETE_COMMENT_MESSAGE = 'Solo el autor del comentario o de la publicación pueden borrarlo';
@@ -138,23 +143,56 @@ export class PostsService {
     return { items: page.map((row) => toPostView(row, userId)), nextCursor };
   }
 
+  /**
+   * POST /api/posts. Orden de chequeos: 400 (validación, en la ruta) → 422
+   * OFFENSIVE_CONTENT → 403 NOT_IN_AUDIENCE (reglas del muro, iguales con o
+   * sin partido) → partido adjunto (SCRUM-199, ver `captainTeamsForResult`).
+   * Con partido, la publicación se crea en UNA transacción que antes bloquea
+   * (FOR SHARE) mi membresía de capitán y relee el cierre del partido.
+   */
   async create(userId: string, input: CreatePostInput): Promise<PostView> {
-    assertNotOffensive(input.body);
-    await this.assertCanPublishIn(userId, input.audience);
-    if (input.matchId !== null) {
-      await this.assertMatchOfMyTeams(userId, input.matchId);
+    if (input.body.length > 0) {
+      assertNotOffensive(input.body);
     }
-    const created = await prisma.post.create({
-      data: {
-        authorId: userId,
-        body: input.body,
-        audienceType: input.audience.type,
-        comunaId: input.audience.type === 'comuna' ? input.audience.id : null,
-        teamId: input.audience.type === 'team' ? input.audience.id : null,
-        matchId: input.matchId,
-      },
-      select: postViewSelect(userId),
-    });
+    await this.assertCanPublishIn(userId, input.audience);
+    const data: Prisma.PostUncheckedCreateInput = {
+      authorId: userId,
+      body: input.body,
+      audienceType: input.audience.type,
+      comunaId: input.audience.type === 'comuna' ? input.audience.id : null,
+      teamId: input.audience.type === 'team' ? input.audience.id : null,
+      matchId: input.matchId,
+    };
+    if (input.matchId === null) {
+      const created = await prisma.post.create({ data, select: postViewSelect(userId) });
+      return toPostView(created, userId);
+    }
+    const matchId = input.matchId;
+    const captainTeamIds = await this.captainTeamsForResult(userId, matchId);
+    const created = await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      // Orden global de locks (src/utils/dbLocks.ts): TeamMember → matches. Mi
+      // membresía queda en FOR SHARE hasta el COMMIT: una destitución concurrente
+      // espera, y una ya commiteada se lee acá (→ 403).
+      let stillCaptain = false;
+      for (const teamId of captainTeamIds) {
+        const membership = await lockMembershipShared(tx, teamId, userId);
+        stillCaptain ||= membership?.role === 'capitan';
+      }
+      if (!stillCaptain) {
+        throw notMatchCaptainError();
+      }
+      // Un cierre es terminal (SCRUM-197): releerlo acá basta. El INSERT toma FOR
+      // KEY SHARE sobre la fila del partido (FK), compatible con el cierre.
+      const match = await tx.match.findUnique({ where: { id: matchId }, select: { closureStatus: true } });
+      if (!match) {
+        throw matchNotFoundError();
+      }
+      if (match.closureStatus !== 'jugado') {
+        throw matchNotPlayedError();
+      }
+      return tx.post.create({ data, select: postViewSelect(userId) });
+    }, TX_OPTIONS);
     return toPostView(created, userId);
   }
 
@@ -328,13 +366,61 @@ export class PostsService {
     }
   }
 
-  /** El partido existe y juega al menos un equipo del autor; si no, 404 (no se distingue cuál). */
-  private async assertMatchOfMyTeams(userId: string, matchId: string): Promise<void> {
-    const count = await prisma.match.count({
-      where: { id: matchId, teams: { some: { team: { members: { some: { userId } } } } } },
+  /**
+   * SCRUM-199 · pre-chequeo del partido adjunto (respuestas claras, sin lock):
+   * - 404 si no existe o no juega ningún equipo del que soy miembro (no se
+   *   distingue cuál: no revela existencia);
+   * - 403 NOT_MATCH_CAPTAIN si no soy capitán ACTUAL de uno de sus dos equipos
+   *   con lado ('proponente' / 'rival'; un partido legado sin lados no se publica);
+   * - 422 MATCH_NOT_PLAYED si no está cerrado como jugado (sin cerrar, en
+   *   disputa, cerrado como "no se jugó", cancelado, propuesto…).
+   * Devuelve los equipos del partido que capitaneo (para bloquear la membresía).
+   */
+  private async captainTeamsForResult(userId: string, matchId: string): Promise<string[]> {
+    const match = await prisma.match.findUnique({
+      where: { id: matchId },
+      select: { closureStatus: true, teams: { select: { teamId: true, side: true } } },
     });
-    if (count === 0) {
-      throw new ApiError(404, MATCH_NOT_FOUND_MESSAGE, [{ field: 'matchId', message: MATCH_NOT_FOUND_MESSAGE }]);
+    const teamIds = match ? match.teams.map((t) => t.teamId) : [];
+    const memberships =
+      teamIds.length > 0
+        ? await prisma.teamMember.findMany({
+            where: { userId, teamId: { in: teamIds } },
+            select: { teamId: true, role: true },
+          })
+        : [];
+    if (!match || memberships.length === 0) {
+      throw matchNotFoundError();
     }
+    const sided = new Set(
+      match.teams.filter((t) => t.side === 'proponente' || t.side === 'rival').map((t) => t.teamId),
+    );
+    const captainOf = memberships
+      .filter((m) => m.role === 'capitan' && sided.has(m.teamId))
+      .map((m) => m.teamId)
+      .sort();
+    if (captainOf.length === 0) {
+      throw notMatchCaptainError();
+    }
+    if (match.closureStatus !== 'jugado') {
+      throw matchNotPlayedError();
+    }
+    return captainOf;
   }
+}
+
+function matchNotFoundError(): ApiError {
+  return new ApiError(404, MATCH_NOT_FOUND_MESSAGE, [{ field: 'matchId', message: MATCH_NOT_FOUND_MESSAGE }]);
+}
+
+function notMatchCaptainError(): ApiError {
+  return new ApiError(403, NOT_MATCH_CAPTAIN_MESSAGE, [
+    { field: 'matchId', code: NOT_MATCH_CAPTAIN_CODE, message: NOT_MATCH_CAPTAIN_MESSAGE },
+  ]);
+}
+
+function matchNotPlayedError(): ApiError {
+  return new ApiError(422, MATCH_NOT_PLAYED_MESSAGE, [
+    { field: 'matchId', code: MATCH_NOT_PLAYED_CODE, message: MATCH_NOT_PLAYED_MESSAGE },
+  ]);
 }

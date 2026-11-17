@@ -6,6 +6,7 @@ import { asRecord, type ValidationResult } from '../../utils/validation';
  * SCRUM-170 · Validación del Muro. Shapes y límites EXACTOS del contrato
  * congelado (épica SCRUM-169, v1 2026-11-12):
  *   POST /api/posts  body { body: string 1..500, audience: { type: 'comuna'|'team', id }, matchId? }
+ *   SCRUM-199: con `matchId`, `body` puede omitirse o ir vacío (se guarda '').
  *   GET  /api/posts  query filter=all|team|comunas, limit 1..50 (20), cursor opaco
  * Claves desconocidas (body, audience o query) → 400.
  */
@@ -131,21 +132,36 @@ function validateAudience(raw: unknown): { errors: FieldError[]; value: CreatePo
   return { errors: [], value: { type: type as AudienceType, id: id as string } };
 }
 
+/** SCRUM-199: texto "vacío" de una publicación con partido: ausente, null o solo espacios (`trim`). */
+function isBlankText(raw: unknown): boolean {
+  return raw === undefined || raw === null || (typeof raw === 'string' && raw.trim().length === 0);
+}
+
 export function validateCreatePost(body: unknown): ValidationResult<CreatePostInput> {
   if (!isPlainObject(body)) {
     return { errors: [{ field: 'body', message: BODY_ERROR }], value: null };
   }
   const errors = unknownKeys(body, ['body', 'audience', 'matchId']);
-  const text = validateText(body.body, POST_BODY_MAX_LENGTH, BODY_ERROR);
   const audience = validateAudience(body.audience);
-  errors.push(...text.errors, ...audience.errors);
   let matchId: string | null = null;
+  let matchIdValid = true;
   if (body.matchId !== undefined && body.matchId !== null) {
     if (typeof body.matchId !== 'string' || !ID_PATTERN.test(body.matchId)) {
-      errors.push({ field: 'matchId', message: MATCH_ID_ERROR });
+      matchIdValid = false;
     } else {
       matchId = body.matchId;
     }
+  }
+  // SCRUM-199: con un partido adjunto el texto es OPCIONAL (el resultado ya dice
+  // algo): ausente, null o solo espacios se guarda como ''. Si trae texto, pasa
+  // por la MISMA validación (y después por el filtro de groserías).
+  const text =
+    matchId !== null && isBlankText(body.body)
+      ? { errors: [], value: '' }
+      : validateText(body.body, POST_BODY_MAX_LENGTH, BODY_ERROR);
+  errors.push(...text.errors, ...audience.errors);
+  if (!matchIdValid) {
+    errors.push({ field: 'matchId', message: MATCH_ID_ERROR });
   }
   if (errors.length > 0 || text.value === null || audience.value === null) {
     return { errors, value: null };

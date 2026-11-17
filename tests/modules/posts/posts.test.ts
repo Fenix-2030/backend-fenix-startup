@@ -2,6 +2,8 @@ import request from 'supertest';
 import { prisma } from '../../../src/config/prisma';
 import {
   CANNOT_DELETE_POST_MESSAGE,
+  MATCH_NOT_PLAYED_MESSAGE,
+  NOT_MATCH_CAPTAIN_MESSAGE,
   NOT_IN_AUDIENCE_MESSAGE,
   OFFENSIVE_CONTENT_MESSAGE,
   POST_NOT_FOUND_MESSAGE,
@@ -74,10 +76,13 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
         status: 'confirmado',
         startAt: new Date('2026-12-01T22:00:00.000Z'),
         endAt: new Date('2026-12-01T23:00:00.000Z'),
+        closureStatus: 'jugado' as string | null,
+        resultHome: 3 as number | null,
+        resultAway: 1 as number | null,
         venue: { id: 'cvenue', name: 'Cancha' },
         teams: [
-          { side: 'rival', team: { id: 'cteam2', name: 'B' } },
-          { side: 'proponente', team: { id: 'cteam1', name: 'A' } },
+          { side: 'rival' as string | null, team: { id: 'cteam2', name: 'B' } },
+          { side: 'proponente' as string | null, team: { id: 'cteam1', name: 'A' } },
         ],
       };
       const teamRow = row({
@@ -90,7 +95,14 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
       expect(view.audience).toEqual({ type: 'team', team: { id: 'cteam1', name: 'A' } });
       expect(view.canDelete).toBe(true);
       expect(view.match).toEqual({
+        // SCRUM-199 (contrato §4): home = proponente, away = rival; marcador leído del partido.
         id: 'cmatch',
+        home: { teamId: 'cteam1', name: 'A' },
+        away: { teamId: 'cteam2', name: 'B' },
+        result: { home: 3, away: 1 },
+        playedAt: '2026-12-01T22:00:00.000Z',
+        venueName: 'Cancha',
+        // SCRUM-170 (deprecado, compatibilidad con el frontend desplegado).
         status: 'confirmado',
         startAt: '2026-12-01T22:00:00.000Z',
         endAt: '2026-12-01T23:00:00.000Z',
@@ -100,7 +112,16 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
 
       const legacy = toPostView(row({ match: { ...match, teams: [{ side: null, team: { id: 'x', name: 'X' } }] } }), 'author');
       expect(legacy.match?.teams).toEqual({ proponente: null, rival: null });
+      expect(legacy.match).toMatchObject({ home: null, away: null });
       expect(legacy.canDelete).toBe(true);
+
+      // Publicación anterior a SCRUM-199 con un partido que no se cerró como jugado: result null.
+      for (const closure of [
+        { closureStatus: null, resultHome: null, resultAway: null },
+        { closureStatus: 'no_jugado', resultHome: null, resultAway: null },
+      ]) {
+        expect(toPostView(row({ match: { ...match, ...closure } }), 'author').match?.result).toBeNull();
+      }
     });
 
     it('jugador (members filtrado vacío) no puede borrar; audiencia inconsistente lanza', () => {
@@ -194,9 +215,8 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
       });
     });
 
-    it('equipo: exige membresía en equipo no archivado; partido de mis equipos', async () => {
+    it('equipo: exige membresía en equipo no archivado', async () => {
       const memberCount = jest.spyOn(prisma.teamMember, 'count').mockResolvedValue(1 as never);
-      const matchCount = jest.spyOn(prisma.match, 'count').mockResolvedValue(1 as never);
       const create = jest.spyOn(prisma.post, 'create').mockResolvedValue(
         row({ audienceType: 'team', comuna: null, team: { id: 'cteam1', name: 'A', members: [] } }) as never,
       );
@@ -204,18 +224,15 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
       const res = await request(app)
         .post('/api/posts')
         .set('Authorization', bearer(me))
-        .send({ body: 'vamos', audience: { type: 'team', id: 'cteam1' }, matchId: 'cmatch1' });
+        .send({ body: 'vamos', audience: { type: 'team', id: 'cteam1' } });
 
       expect(res.status).toBe(201);
       expect(memberCount).toHaveBeenCalledWith({ where: { userId: me.id, teamId: 'cteam1', team: { archived: false } } });
-      expect(matchCount).toHaveBeenCalledWith({
-        where: { id: 'cmatch1', teams: { some: { team: { members: { some: { userId: me.id } } } } } },
-      });
       expect((create.mock.calls[0][0] as { data: { teamId: string; comunaId: null } }).data).toMatchObject({
         audienceType: 'team',
         teamId: 'cteam1',
         comunaId: null,
-        matchId: 'cmatch1',
+        matchId: null,
       });
     });
 
@@ -236,15 +253,145 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
       expect(create).not.toHaveBeenCalled();
     });
 
-    it('404 si el partido no es de mis equipos', async () => {
-      jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-      jest.spyOn(prisma.match, 'count').mockResolvedValue(0 as never);
-      const create = jest.spyOn(prisma.post, 'create');
+    describe('SCRUM-199: resultado adjunto (matchId)', () => {
+      const teams = [
+        { teamId: 'cteamA', side: 'proponente' },
+        { teamId: 'cteamB', side: 'rival' },
+      ];
 
-      const res = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cforeign' });
+      function stubMatch(match: { closureStatus: string | null; teams: { teamId: string; side: string | null }[] } | null) {
+        const find = jest.spyOn(prisma.match, 'findUnique');
+        find.mockResolvedValueOnce(match as never);
+        find.mockResolvedValueOnce((match ? { closureStatus: match.closureStatus } : null) as never);
+        return find;
+      }
 
-      expect(res.status).toBe(404);
-      expect(create).not.toHaveBeenCalled();
+      function stubMemberships(rows: { teamId: string; role: string }[], locked: { role: string }[] = [{ role: 'capitan' }]) {
+        jest.spyOn(prisma.teamMember, 'findMany').mockImplementation((async (args: { where: { teamId?: unknown } }) =>
+          args.where.teamId && typeof args.where.teamId === 'object' ? rows : [{ teamId: 'cteam1' }]) as never);
+        return jest.spyOn(prisma, '$queryRaw').mockResolvedValue(locked as never);
+      }
+
+      beforeEach(() => {
+        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+      });
+
+      it('capitán de un partido jugado → 201 en UNA transacción con lock de su membresía; texto opcional', async () => {
+        stubMatch({ closureStatus: 'jugado', teams });
+        const lock = stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
+        const create = jest.spyOn(prisma.post, 'create').mockResolvedValue(row({ authorId: me.id }) as never);
+
+        const res = await request(app)
+          .post('/api/posts')
+          .set('Authorization', bearer(me))
+          .send({ audience: { type: 'comuna', id: 'nunoa' }, matchId: 'cmatch1' });
+
+        expect(res.status).toBe(201);
+        expect(lock).toHaveBeenCalledTimes(1);
+        expect((create.mock.calls[0][0] as { data: unknown }).data).toEqual({
+          authorId: me.id,
+          body: '',
+          audienceType: 'comuna',
+          comunaId: 'nunoa',
+          teamId: null,
+          matchId: 'cmatch1',
+        });
+      });
+
+      it('partido inexistente o de equipos ajenos → 404 sin revelar cuál', async () => {
+        const create = jest.spyOn(prisma.post, 'create');
+        stubMatch(null);
+        stubMemberships([]);
+        const missing = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cnope' });
+        jest.restoreAllMocks();
+        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+        stubMatch({ closureStatus: 'jugado', teams });
+        stubMemberships([]);
+        const foreign = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cforeign' });
+
+        for (const res of [missing, foreign]) {
+          expect(res.status).toBe(404);
+          expect(res.body.errors).toEqual([{ field: 'matchId', message: 'Partido no encontrado' }]);
+        }
+        expect(missing.body).toEqual(foreign.body);
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it('jugador (no capitán) o capitán de un partido legado sin lados → 403 NOT_MATCH_CAPTAIN', async () => {
+        const create = jest.spyOn(prisma.post, 'create');
+        stubMatch({ closureStatus: 'jugado', teams });
+        stubMemberships([{ teamId: 'cteamA', role: 'jugador' }]);
+        const player = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+        jest.restoreAllMocks();
+        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+        stubMatch({ closureStatus: 'jugado', teams: [{ teamId: 'cteamA', side: null }, { teamId: 'cteamB', side: null }] });
+        stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
+        const legacy = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+
+        for (const res of [player, legacy]) {
+          expect(res.status).toBe(403);
+          expect(res.body.errors).toEqual([
+            { field: 'matchId', code: 'NOT_MATCH_CAPTAIN', message: NOT_MATCH_CAPTAIN_MESSAGE },
+          ]);
+        }
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it('sin cerrar o cerrado como "no se jugó" → 422 MATCH_NOT_PLAYED (después del 403)', async () => {
+        const create = jest.spyOn(prisma.post, 'create');
+        for (const closureStatus of [null, 'no_jugado']) {
+          jest.restoreAllMocks();
+          jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+          stubMatch({ closureStatus, teams });
+          stubMemberships([{ teamId: 'cteamB', role: 'capitan' }]);
+          const res = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+          expect(res.status).toBe(422);
+          expect(res.body).toEqual({
+            status: 'error',
+            message: MATCH_NOT_PLAYED_MESSAGE,
+            errors: [{ field: 'matchId', code: 'MATCH_NOT_PLAYED', message: MATCH_NOT_PLAYED_MESSAGE }],
+          });
+        }
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it('bajo lock: destituido entre el pre-chequeo y la transacción → 403; partido borrado → 404', async () => {
+        const create = jest.spyOn(prisma.post, 'create');
+        stubMatch({ closureStatus: 'jugado', teams });
+        stubMemberships([{ teamId: 'cteamA', role: 'capitan' }], [{ role: 'jugador' }]);
+        const demoted = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+        expect(demoted.status).toBe(403);
+
+        jest.restoreAllMocks();
+        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+        const find = jest.spyOn(prisma.match, 'findUnique');
+        find.mockResolvedValueOnce({ closureStatus: 'jugado', teams } as never).mockResolvedValueOnce(null as never);
+        stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
+        const gone = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+        expect(gone.status).toBe(404);
+
+        jest.restoreAllMocks();
+        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+        jest
+          .spyOn(prisma.match, 'findUnique')
+          .mockResolvedValueOnce({ closureStatus: 'jugado', teams } as never)
+          .mockResolvedValueOnce({ closureStatus: 'no_jugado' } as never);
+        stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
+        const changed = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+        expect(changed.status).toBe(422);
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it('con partido el texto, si viene, pasa por el filtro de groserías', async () => {
+        const find = jest.spyOn(prisma.match, 'findUnique');
+        const res = await request(app)
+          .post('/api/posts')
+          .set('Authorization', bearer(me))
+          .send({ ...body, body: 'aweonao', matchId: 'cm' });
+        expect(res.status).toBe(422);
+        expect(res.body.errors[0].code).toBe('OFFENSIVE_CONTENT');
+        expect(find).not.toHaveBeenCalled();
+      });
     });
 
     it('422 OFFENSIVE_CONTENT con el texto exacto del contrato, antes de tocar la base', async () => {

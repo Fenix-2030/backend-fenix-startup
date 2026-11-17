@@ -11,12 +11,44 @@ export interface NamedRef {
   name: string;
 }
 
+/** SCRUM-199: equipo de un lado del partido (contrato §4: `{ teamId, name }`). */
+export interface PostMatchSideView {
+  teamId: string;
+  name: string;
+}
+
+/**
+ * Partido adjunto a una publicación.
+ * SCRUM-199 (contrato §4 de SCRUM-192): `id, home, away, result, playedAt,
+ * venueName`, LEÍDOS del partido en la misma consulta del feed (nada se copia
+ * como texto en la publicación). home = equipo side 'proponente', away = side
+ * 'rival' (mismo mapeo que el cierre de SCRUM-197). `result` = marcador
+ * confirmado; `playedAt` = inicio del partido (ISO 8601 UTC).
+ * Desde SCRUM-199 solo se adjuntan partidos cerrados como jugado, así que en
+ * toda publicación NUEVA `result` y `home`/`away` vienen llenos. Pueden venir
+ * `null` SOLO en publicaciones anteriores (SCRUM-170 permitía adjuntar partidos
+ * próximos): `result` si ese partido no se cerró como jugado, `home`/`away` si
+ * es un partido legado sin lados.
+ * COMPATIBILIDAD (deprecado): `status, startAt, endAt, venue, teams` son el
+ * shape de SCRUM-170 que lee el frontend desplegado (tarjeta versus); se
+ * mantienen hasta que el frontend de SCRUM-199 esté en producción.
+ */
 export interface PostMatchView {
   id: string;
+  home: PostMatchSideView | null;
+  away: PostMatchSideView | null;
+  result: { home: number; away: number } | null;
+  playedAt: string;
+  venueName: string;
+  /** @deprecated SCRUM-170; usar los campos de SCRUM-199. */
   status: string;
+  /** @deprecated SCRUM-170; usar `playedAt`. */
   startAt: string;
+  /** @deprecated SCRUM-170. */
   endAt: string;
+  /** @deprecated SCRUM-170; usar `venueName`. */
   venue: NamedRef;
+  /** @deprecated SCRUM-170; usar `home` / `away`. */
   teams: { proponente: NamedRef | null; rival: NamedRef | null };
 }
 
@@ -64,6 +96,9 @@ export function postViewSelect(viewerId: string) {
         status: true,
         startAt: true,
         endAt: true,
+        closureStatus: true,
+        resultHome: true,
+        resultAway: true,
         venue: { select: { id: true, name: true } },
         teams: { select: { side: true, team: { select: { id: true, name: true } } } },
       },
@@ -80,13 +115,22 @@ function toMatchView(match: NonNullable<PostRow['match']>): PostMatchView {
     const link = match.teams.find((t) => t.side === wanted);
     return link ? { id: link.team.id, name: link.team.name } : null;
   };
+  const proponente = side('proponente');
+  const rival = side('rival');
+  const played =
+    match.closureStatus === 'jugado' && typeof match.resultHome === 'number' && typeof match.resultAway === 'number';
   return {
     id: match.id,
+    home: proponente ? { teamId: proponente.id, name: proponente.name } : null,
+    away: rival ? { teamId: rival.id, name: rival.name } : null,
+    result: played ? { home: match.resultHome as number, away: match.resultAway as number } : null,
+    playedAt: match.startAt.toISOString(),
+    venueName: match.venue.name,
     status: match.status,
     startAt: match.startAt.toISOString(),
     endAt: match.endAt.toISOString(),
     venue: { id: match.venue.id, name: match.venue.name },
-    teams: { proponente: side('proponente'), rival: side('rival') },
+    teams: { proponente, rival },
   };
 }
 

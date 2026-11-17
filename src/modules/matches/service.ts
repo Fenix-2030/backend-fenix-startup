@@ -253,8 +253,33 @@ export class MatchesService {
     ]);
     const teamIds = [...new Set(rows.flatMap((m) => m.teams.map((t) => t.teamId)))];
     const memberships = await this.membershipsIn(userId, teamIds);
+    const now = clock.now();
+    // SCRUM-199: `closure` por ítem, como en el detalle. Los reportes se leen SOLO
+    // de los partidos donde quien consulta es capitán y que ya admiten cierre, y
+    // en UNA consulta para toda la página (sin N+1).
+    const seats = new Map(rows.map((match) => [match.id, captainSeatOf(match, memberships)]));
+    const reportable = rows
+      .filter((match) => seats.get(match.id) !== null && match.status === 'confirmado' && isMatchFinished(match.endAt, now))
+      .map((match) => match.id);
+    const reportRows =
+      reportable.length > 0
+        ? await prisma.matchResultReport.findMany({
+            where: { matchId: { in: reportable } },
+            select: { ...REPORT_SELECT, matchId: true },
+          })
+        : [];
+    const reportsByMatch = new Map<string, ReportRow[]>();
+    for (const report of reportRows) {
+      reportsByMatch.set(report.matchId, [...(reportsByMatch.get(report.matchId) ?? []), report]);
+    }
     return {
-      matches: rows.map((match) => toMatchSummary(match, toMatchViewer(match, userId, memberships))),
+      matches: rows.map((match) =>
+        toMatchSummary(
+          match,
+          toMatchViewer(match, userId, memberships, now),
+          toClosureView(match, seats.get(match.id) ?? null, reportsByMatch.get(match.id) ?? [], now),
+        ),
+      ),
       total,
       limit: query.limit,
       offset: query.offset,
