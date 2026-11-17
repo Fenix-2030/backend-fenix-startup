@@ -66,6 +66,30 @@ const MATCH_INVALID_MESSAGE = 'Datos de partido inválidos';
 /** Columnas del reporte que usa la lógica de cierre (nunca más que esto). */
 const REPORT_SELECT = { teamId: true, notPlayed: true, home: true, away: true, reportedById: true } as const;
 
+/**
+ * SCRUM-192 · avisos del cierre (RESULT_*), DENTRO de la transacción de
+ * `reportResult`. "Ambos capitanes salvo el actor" = el capitán ACTUAL del
+ * rival: el de mi equipo es necesariamente el actor (tenemos bloqueada su
+ * membresía de capitán y el índice único parcial admite uno solo).
+ * Locks: `notifyTeamCaptain` lee la capitanía SIN lock y el INSERT solo toma
+ * `FOR KEY SHARE` por sus FKs: del partido (ya lo tenemos con
+ * `FOR NO KEY UPDATE`) y de los usuarios (en `users` nadie toma `FOR UPDATE`).
+ * `teamId` va en `null` A PROPÓSITO: la FK hacia "Team" tomaría `FOR KEY SHARE`
+ * del equipo, que choca con el `FOR UPDATE` de archivar/editar; si ese mismo
+ * capitán archiva mientras reporta, archivar espera su membresía (que tenemos)
+ * y nosotros su equipo → deadlock. Los nombres de los equipos ya viajan en
+ * `match` (serialization.ts).
+ */
+async function notifyResult(
+  tx: Prisma.TransactionClient,
+  rivalTeamId: string,
+  type: 'RESULT_PENDING' | 'RESULT_CONFIRMED' | 'RESULT_DISPUTED',
+  actorId: string,
+  matchId: string,
+): Promise<void> {
+  await notifyTeamCaptain(tx, rivalTeamId, { type, actorId, matchId, teamId: null });
+}
+
 /** Respuesta del capitán rival a una propuesta. */
 export type MatchDecision = 'accept' | 'reject';
 
@@ -310,6 +334,9 @@ export class MatchesService {
    * Un equipo archivado NO impide cerrar: el partido ya se jugó y archivar no
    * toca los confirmados pasados (teams/service.ts), así que no se toman locks
    * de Team.
+   * SCRUM-192 · avisos al capitán rival, en ESTA transacción (ver `notifyResult`):
+   * primer reporte → RESULT_PENDING · reportes distintos → RESULT_DISPUTED ·
+   * cierre como jugado → RESULT_CONFIRMED · cierre como "no se jugó" → ninguno.
    */
   async reportResult(userId: string, matchId: string, input: ReportInput): Promise<{ closure: ClosureView }> {
     const { match, memberships } = await this.findParticipantMatch(userId, matchId);
@@ -347,6 +374,14 @@ export class MatchesService {
           { field: 'match', code: SAME_REPORTER_CODE, message: SAME_REPORTER_MESSAGE },
         ]);
       }
+      // SCRUM-192 (RESULT_PENDING): ¿es mi PRIMER reporte? Lectura simple bajo el lock del partido
+      // (nadie más escribe reportes de este partido); solo hace falta si el rival no reportó.
+      const isFirstReport =
+        !rivalReport &&
+        (await tx.matchResultReport.findUnique({
+          where: { matchId_teamId: { matchId, teamId: seat.myTeamId } },
+          select: { teamId: true },
+        })) === null;
       const score = input.notPlayed ? { home: null, away: null } : { home: input.home, away: input.away };
       const myReport = await tx.matchResultReport.upsert({
         where: { matchId_teamId: { matchId, teamId: seat.myTeamId } },
@@ -368,14 +403,21 @@ export class MatchesService {
           // Con la fila bloqueada no debería pasar; fail-closed (rollback de todo).
           throw closureError(MATCH_ALREADY_CLOSED_CODE, MATCH_ALREADY_CLOSED_MESSAGE);
         }
-        // NOTIFICACIONES (SCRUM-195, pendiente de conectar): emitir aquí, DENTRO de
-        // esta transacción, RESULT_CONFIRMED para los capitanes de los dos equipos.
+        if (!input.notPlayed) {
+          // Cerrado como jugado → RESULT_CONFIRMED. Partido cerrado como "no se jugó" → sin aviso:
+          // no hay cartel ni marcador que mostrar y el rival fue quien lo propuso primero.
+          await notifyResult(tx, seat.rivalTeamId, 'RESULT_CONFIRMED', userId, matchId);
+        }
       } else if (rivalReport) {
-        // NOTIFICACIONES (SCRUM-195, pendiente de conectar): emitir aquí, DENTRO de
-        // esta transacción, RESULT_DISPUTED para los capitanes de los dos equipos.
+        // Los dos reportes quedaron distintos (también al corregir y seguir distintos).
+        await notifyResult(tx, seat.rivalTeamId, 'RESULT_DISPUTED', userId, matchId);
+      } else if (isFirstReport) {
+        // Primer reporte del partido: al rival le falta cargar el suyo. Una corrección antes de
+        // que el rival reporte no repite el aviso.
+        await notifyResult(tx, seat.rivalTeamId, 'RESULT_PENDING', userId, matchId);
       }
-      // RESULT_PENDING (al terminar el partido) no nace de esta escritura: lo
-      // emite SCRUM-195 de forma perezosa o por tarea.
+      // RESULT_PENDING al TERMINAR el partido sin que nadie haya cargado no se emite: no hay una
+      // escritura que lo origine. Lo cubre la tarjeta "Falta el resultado" del muro (SCRUM-199).
       const reports: ReportRow[] = rivalReport ? [myReport, rivalReport] : [myReport];
       return buildClosureView(closed, seat, reports);
     }, TX_OPTIONS);

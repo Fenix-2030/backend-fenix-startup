@@ -5,6 +5,7 @@ import { clock } from '../../utils/clock';
 import { lockTeamForNoKeyUpdate, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { teamsComunas } from '../comunas/service';
+import { notify } from '../notifications/emitter';
 import {
   assertInviteUsable,
   generateInviteToken,
@@ -36,11 +37,17 @@ export interface InvitesServiceOptions {
   maxMembers?: number | null;
 }
 
-/** Evento "un jugador se unió por el enlace" (lo consumirá SCRUM-195). */
+/** Evento "un jugador se unió por el enlace" (lo consume SCRUM-195: TEAM_MEMBER_JOINED). */
 export interface MemberJoinedViaInviteEvent {
   teamId: string;
   userId: string;
   inviteLinkId: string;
+  /**
+   * Capitán ACTUAL del equipo (o `null` si no tiene), leído por `accept` bajo
+   * el `FOR NO KEY UPDATE` del equipo. Viene en el evento para que el hook no
+   * consulte ni bloquee nada (gate B7: el hook solo hace el INSERT).
+   */
+  captainUserId: string | null;
 }
 
 /**
@@ -216,7 +223,13 @@ export class InvitesService {
           throw new ApiError(401, INVALID_SESSION_MESSAGE); // token de una cuenta que ya no existe
         }
         await tx.teamMember.create({ data: { teamId, userId, role: 'jugador', inviteLinkId } });
-        await this.onMemberJoined(tx, { teamId, userId, inviteLinkId });
+        // Lectura SIMPLE (sin FOR UPDATE/SHARE) del capitán vigente: transferir la capitanía toma
+        // `FOR SHARE` del equipo, que choca con nuestro `FOR NO KEY UPDATE`, así que no cambia acá.
+        const captain = await tx.teamMember.findFirst({
+          where: { teamId, role: 'capitan' },
+          select: { userId: true },
+        });
+        await this.onMemberJoined(tx, { teamId, userId, inviteLinkId, captainUserId: captain?.userId ?? null });
         return true;
       }, TX_OPTIONS);
     } catch (err) {
@@ -231,18 +244,30 @@ export class InvitesService {
   }
 
   /**
-   * PUNTO DE CONEXIÓN para SCRUM-195 (notificaciones). Se llama DENTRO de la
+   * SCRUM-195 · TEAM_MEMBER_JOINED (épica SCRUM-192). Se llama DENTRO de la
    * transacción de la aceptación, justo después del alta real (nunca en
    * `alreadyMember` ni en la rama P2002): la notificación se inserta con el
    * mismo `tx`, así que o quedan el alta y el aviso, o ninguno (si esto lanza,
-   * se revierte el alta y el usuario puede reintentar). Cuando el módulo esté
-   * en develop, el cuerpo será:
-   *   await notifyTeamCaptain(tx, event.teamId, { type: 'TEAM_MEMBER_JOINED', actorId: event.userId, teamId: event.teamId });
-   * (src/modules/notifications/emitter.ts; nunca se notifica al propio actor).
-   * Hoy no hace nada a propósito.
+   * se revierte el alta y el usuario puede reintentar).
+   * Gate de locks (B7): SOLO un INSERT en `notifications`; ni lecturas ni
+   * locks nuevos. El capitán llega en el evento. Las FKs del INSERT toman
+   * `FOR KEY SHARE` del equipo (ya lo tenemos con `FOR NO KEY UPDATE`: no
+   * espera), del usuario que entra (ya lo tomó el alta) y del usuario capitán
+   * (en `users` nadie toma `FOR UPDATE`: solo `FOR NO KEY UPDATE`, compatible).
+   * Nunca se notifica al propio actor (lo garantiza `notify`).
+   * `addMember` (alta manual del capitán) NO notifica: quien agrega es el
+   * capitán, el único destinatario de este tipo.
    */
-  protected async onMemberJoined(_tx: Tx, _event: MemberJoinedViaInviteEvent): Promise<void> {
-    // SCRUM-195: sin emisión todavía.
+  protected async onMemberJoined(tx: Tx, event: MemberJoinedViaInviteEvent): Promise<void> {
+    if (event.captainUserId === null) {
+      return;
+    }
+    await notify(tx, {
+      userId: event.captainUserId,
+      type: 'TEAM_MEMBER_JOINED',
+      actorId: event.userId,
+      teamId: event.teamId,
+    });
   }
 
   private async slotsLeftOf(db: Tx | typeof prisma, teamId: string): Promise<number | null> {

@@ -22,6 +22,7 @@ import {
   __seedTeamComunas,
   __seedTeamMember,
   __storedInviteLinks,
+  __storedNotifications,
   __storedTeamMembers,
   __transactionOptions,
   type StoredInviteLink,
@@ -75,6 +76,8 @@ describe('Invitación por enlace (SCRUM-193)', () => {
     captain = await seedUser('capi@fenix.app', 'Capi');
     player = await seedUser('jugador@fenix.app', 'Jugadora');
     outsider = await seedUser('nueva@fenix.app', 'Nueva');
+    // Misma fila para la vista pública (nombre) y para la aceptación (capitán actual → aviso).
+    captainFindFirst.mockResolvedValue({ userId: captain.id, user: { nombre: 'Capi' } });
     teamId = __seedTeam({ name: 'Los Cóndores', sport: 'futbol' }).id;
     __seedTeamMember({ teamId, userId: captain.id, role: 'capitan' });
     __seedTeamMember({ teamId, userId: player.id, role: 'jugador' });
@@ -572,7 +575,12 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       await service.accept(outsider.id, link.token);
       await service.accept(player.id, link.token);
       expect(service.calls).toHaveLength(1);
-      expect(service.calls[0].event).toEqual({ teamId, userId: outsider.id, inviteLinkId: link.id });
+      expect(service.calls[0].event).toEqual({
+        teamId,
+        userId: outsider.id,
+        inviteLinkId: link.id,
+        captainUserId: captain.id,
+      });
       expect(service.calls[0].memberAlreadyInserted).toBe(true);
       // El mock corre la transacción sobre el propio cliente: el tx recibido es ese cliente.
       expect(service.calls[0].tx).toBe(prisma);
@@ -591,6 +599,52 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       const service = new SpyService({ appBaseUrl: APP_URL });
       service.failWith = new Error('notificaciones caídas');
       await expect(service.accept(outsider.id, link.token)).rejects.toThrow('notificaciones caídas');
+    });
+  });
+
+  describe('SCRUM-192 · TEAM_MEMBER_JOINED al aceptar', () => {
+    it('alta real → UNA notificación al capitán, con actor = quien entró y el equipo', async () => {
+      const link = seedLink(teamId);
+      await new InvitesService({ appBaseUrl: APP_URL }).accept(outsider.id, link.token);
+      expect(__storedNotifications()).toEqual([
+        expect.objectContaining({
+          userId: captain.id,
+          type: 'TEAM_MEMBER_JOINED',
+          category: 'equipo',
+          actorId: outsider.id,
+          teamId,
+          matchId: null,
+          postId: null,
+          commentId: null,
+        }),
+      ]);
+      // El capitán se lee SIN lock (findFirst simple), con la capitanía del equipo.
+      expect(captainFindFirst).toHaveBeenCalledWith({ where: { teamId, role: 'capitan' }, select: { userId: true } });
+    });
+
+    it('alreadyMember (reintento o ya era miembro) → sin notificación nueva', async () => {
+      const link = seedLink(teamId);
+      const service = new InvitesService({ appBaseUrl: APP_URL });
+      await service.accept(outsider.id, link.token);
+      await service.accept(outsider.id, link.token);
+      await service.accept(player.id, link.token);
+      expect(__storedNotifications()).toHaveLength(1);
+    });
+
+    it('equipo sin capitán → el alta se hace igual y no hay notificación', async () => {
+      captainFindFirst.mockResolvedValue(null);
+      const link = seedLink(teamId);
+      await expect(new InvitesService({ appBaseUrl: APP_URL }).accept(outsider.id, link.token)).resolves.toEqual({
+        teamId,
+        alreadyMember: false,
+      });
+      expect(__storedNotifications()).toHaveLength(0);
+    });
+
+    it('el capitán que acepta su propio enlace (ya miembro) no se notifica a sí mismo', async () => {
+      const link = seedLink(teamId);
+      await new InvitesService({ appBaseUrl: APP_URL }).accept(captain.id, link.token);
+      expect(__storedNotifications()).toHaveLength(0);
     });
   });
 
