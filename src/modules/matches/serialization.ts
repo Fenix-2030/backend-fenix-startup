@@ -30,6 +30,9 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation'
  * SCRUM-197 (aditivo): `MatchDetail.closure` = null | Closure (ver closure.ts);
  *   `status` sigue siendo el mismo enum (un partido cerrado sigue 'confirmado')
  *   y `canCancel` es false en un partido cerrado.
+ * SCRUM-199 (aditivo, pedido por el code-review de SCRUM-197): `MatchSummary.closure`
+ *   = null | Closure, con el MISMO formato y la MISMA semántica relativa a quien
+ *   consulta que el detalle. Los reportes de toda la página salen de UNA consulta.
  */
 export interface MatchTeamView {
   id: string;
@@ -66,6 +69,8 @@ export interface MatchSummaryView {
   ownerId: string;
   createdAt: string;
   viewer: MatchViewerView;
+  /** SCRUM-199: igual que `MatchDetail.closure` (relativo a quien consulta). */
+  closure: ClosureView | null;
 }
 
 export interface MatchOwnerView {
@@ -352,7 +357,11 @@ function matchVenueComuna(venue: MatchVenueRow): ComunaView | null {
   return toComunaView(venue.comuna);
 }
 
-export function toMatchSummary(match: MatchRow, viewer: MatchViewerView): MatchSummaryView {
+export function toMatchSummary(
+  match: MatchRow,
+  viewer: MatchViewerView,
+  closure: ClosureView | null = null,
+): MatchSummaryView {
   return {
     id: match.id,
     sport: match.sport,
@@ -364,6 +373,7 @@ export function toMatchSummary(match: MatchRow, viewer: MatchViewerView): MatchS
     ownerId: match.ownerId,
     createdAt: match.createdAt.toISOString(),
     viewer,
+    closure,
   };
 }
 

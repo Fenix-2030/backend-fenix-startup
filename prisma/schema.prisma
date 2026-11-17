@@ -253,6 +253,8 @@ model Post {
   @@index([comunaId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([teamId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([authorId])
+  // SCRUM-199: índice de la FK matchId (SET NULL al borrar el partido; publicaciones de un partido).
+  @@index([matchId])
   @@map("posts")
 }
 

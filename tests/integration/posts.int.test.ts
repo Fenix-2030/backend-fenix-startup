@@ -245,6 +245,12 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
     const match = await prisma.match.findUniqueOrThrow({ where: { id: matchId } });
     expect(ok.body.data.match).toEqual({
       id: matchId,
+      // SCRUM-199 (aditivo): campos del resultado; `result` null porque el partido no está jugado.
+      home: { teamId: world.proposerTeamId, name: 'A' },
+      away: { teamId: world.rivalTeamId, name: 'B' },
+      result: null,
+      playedAt: match.startAt.toISOString(),
+      venueName: 'Cancha Int',
       status: 'confirmado',
       startAt: match.startAt.toISOString(),
       endAt: match.endAt.toISOString(),

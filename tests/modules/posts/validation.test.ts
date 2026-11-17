@@ -67,6 +67,28 @@ describe('posts/validation (SCRUM-170)', () => {
       ]);
     });
 
+    it('SCRUM-199: con matchId el texto es opcional (ausente, null, "" o espacios → ""); sin matchId sigue obligatorio', () => {
+      const withMatch = { audience: { type: 'comuna', id: 'nunoa' }, matchId: 'cmatch1' };
+      for (const blank of [undefined, null, '', '   \n ']) {
+        expect(validateCreatePost({ ...withMatch, body: blank }).value).toEqual({
+          body: '',
+          audience: { type: 'comuna', id: 'nunoa' },
+          matchId: 'cmatch1',
+        });
+      }
+      expect(validateCreatePost({ ...withMatch, body: '  ¡Ganamos!  ' }).value?.body).toBe('¡Ganamos!');
+      // Con texto, la misma validación de siempre (invisibles, bidi, largo, tipo).
+      for (const bad of ['\u200B', 'a\u202Eb', 'x'.repeat(501), 5]) {
+        expect(validateCreatePost({ ...withMatch, body: bad }).errors).toEqual([{ field: 'body', message: BODY_ERROR }]);
+      }
+      // Sin partido (o con matchId inválido) el texto vacío sigue siendo error.
+      expect(validateCreatePost({ audience: { type: 'comuna', id: 'nunoa' }, body: '' }).value).toBeNull();
+      expect(validateCreatePost({ audience: { type: 'comuna', id: 'nunoa' }, matchId: 5 }).errors).toEqual([
+        { field: 'body', message: BODY_ERROR },
+        { field: 'matchId', message: MATCH_ID_ERROR },
+      ]);
+    });
+
     it('matchId inválido → error', () => {
       expect(validateCreatePost({ ...VALID, matchId: 5 }).errors).toEqual([{ field: 'matchId', message: MATCH_ID_ERROR }]);
       expect(validateCreatePost({ ...VALID, matchId: '../x' }).errors).toEqual([{ field: 'matchId', message: MATCH_ID_ERROR }]);

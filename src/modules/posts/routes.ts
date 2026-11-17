@@ -4,7 +4,7 @@ import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAu
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { parseIdParam } from '../../utils/validation';
-import { PostsService } from './service';
+import { POST_INVALID_MESSAGE, PostsService } from './service';
 import {
   ID_PATTERN,
   validateCommentsQuery,
@@ -13,7 +13,6 @@ import {
   validateFeedQuery,
 } from './validation';
 
-const POST_INVALID_MESSAGE = 'Datos de publicación inválidos';
 const FEED_QUERY_INVALID_MESSAGE = 'Parámetros del muro inválidos';
 const INVALID_POST_ID_MESSAGE = 'El id de la publicación es inválido';
 const INVALID_COMMENT_ID_MESSAGE = 'El id del comentario es inválido';

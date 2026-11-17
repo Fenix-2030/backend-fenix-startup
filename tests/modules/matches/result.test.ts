@@ -692,13 +692,69 @@ describe('Cierre del partido (SCRUM-197)', () => {
       expect((await list(actors.proposerPlayer, '')).body.data.total).toBe(1);
     });
 
-    it('se combina con scope y la forma del ítem no cambia (sin closure en el listado)', async () => {
+    it('se combina con scope; cada ítem trae `closure` (SCRUM-199)', async () => {
       const matchId = finished(2);
       const sent = await list(actors.proposer, 'pendingResult=true&scope=sent');
       expect(sent.body.data.matches.map((m: { id: string }) => m.id)).toEqual([matchId]);
-      expect(sent.body.data.matches[0]).not.toHaveProperty('closure');
+      expect(sent.body.data.matches[0].closure).toEqual({ status: 'PENDING', myReport: null, rivalReport: null, result: null });
       expect((await list(actors.proposer, 'pendingResult=true&scope=received')).body.data.total).toBe(0);
       expect((await list(actors.rivalCaptain, 'pendingResult=true&scope=received')).body.data.total).toBe(1);
+    });
+
+    it('SCRUM-199: `closure` de cada ítem = el del detalle, relativo a quien consulta, con UNA consulta de reportes', async () => {
+      const pending = finished(2);
+      const waiting = finished(5);
+      const disputed = finished(8);
+      const played = finished(11);
+      await put(actors.proposer, waiting, { home: 2, away: 1 });
+      await put(actors.proposer, disputed, { home: 2, away: 1 });
+      await put(actors.rivalCaptain, disputed, { home: 0, away: 0 });
+      await put(actors.proposer, played, { home: 3, away: 3 });
+      await put(actors.rivalCaptain, played, { home: 3, away: 3 });
+      const future = seedSidedMatch(scenario, actors.proposer.id, {
+        status: 'confirmado',
+        startAt: new Date(NOW.getTime() + 24 * HOUR),
+      }).id;
+
+      const findReports = jest.spyOn(mockPrisma.matchResultReport, 'findMany');
+      for (const user of [actors.proposer, actors.rivalCaptain, actors.proposerPlayer]) {
+        findReports.mockClear();
+        const res = await list(user, '');
+        expect(res.status).toBe(200);
+        // Una sola lectura de reportes por página (sin N+1); ninguna para quien no es capitán.
+        expect(findReports).toHaveBeenCalledTimes(user === actors.proposerPlayer ? 0 : 1);
+        for (const item of res.body.data.matches as { id: string; closure: unknown }[]) {
+          const one = await detail(user, item.id);
+          expect({ id: item.id, closure: item.closure }).toEqual({ id: item.id, closure: one.body.data.closure });
+        }
+        const byId = new Map(
+          (res.body.data.matches as { id: string; closure: { status: string } | null }[]).map((m) => [m.id, m.closure]),
+        );
+        expect(byId.get(future)).toBeNull();
+        if (user === actors.proposerPlayer) {
+          expect([pending, waiting, disputed].map((id) => byId.get(id)?.status)).toEqual(['PENDING', 'PENDING', 'PENDING']);
+        }
+      }
+      const mine = new Map(
+        ((await list(actors.rivalCaptain, '')).body.data.matches as { id: string; closure: unknown }[]).map((m) => [
+          m.id,
+          m.closure,
+        ]),
+      );
+      expect(mine.get(pending)).toEqual({ status: 'PENDING', myReport: null, rivalReport: null, result: null });
+      expect(mine.get(waiting)).toEqual({
+        status: 'WAITING_ME',
+        myReport: null,
+        rivalReport: { home: 2, away: 1, notPlayed: false },
+        result: null,
+      });
+      expect(mine.get(disputed)).toMatchObject({ status: 'DISPUTED' });
+      expect(mine.get(played)).toMatchObject({ status: 'PLAYED', result: { home: 3, away: 3 } });
+      // pendingResult conserva su semántica: el jugado no aparece.
+      const pendingList = await list(actors.rivalCaptain);
+      expect(pendingList.body.data.matches.map((m: { closure: { status: string } }) => m.closure.status).sort()).toEqual(
+        ['DISPUTED', 'PENDING', 'WAITING_ME'],
+      );
     });
 
     it('valor inválido → 400', async () => {
