@@ -9,45 +9,47 @@ datasource db {
 }
 
 model User {
-  id                 String        @id @default(cuid())
-  email              String        @unique
+  id                 String              @id @default(cuid())
+  email              String              @unique
   /// null = la cuenta entra solo con Google (SCRUM-14).
   passwordHash       String?
   nombre             String
-  createdAt          DateTime      @default(now())
+  createdAt          DateTime            @default(now())
   /// `sub` estable de Google; único. null = sin Google vinculado.
-  googleSub          String?       @unique
+  googleSub          String?             @unique
   /// Refresh tokens emitidos antes de este instante dejan de valer (al vincular Google).
   sessionsValidAfter DateTime?
   teams              TeamMember[]
   venues             Venue[]
-  matches            Match[]       @relation("MatchOwner")
+  matches            Match[]             @relation("MatchOwner")
   /// SCRUM-19: partidos que este usuario canceló (registro de cancelación).
-  cancelledMatches   Match[]       @relation("MatchCancelledBy")
+  cancelledMatches   Match[]             @relation("MatchCancelledBy")
   comunas            UserComuna[]
   /// SCRUM-170: muro (publicaciones, comentarios y "¡Vamos!").
   posts              Post[]
   postComments       PostComment[]
   postCheers         PostCheer[]
   /// SCRUM-195: notificaciones recibidas y las que este usuario originó.
-  notifications      Notification[] @relation("NotificationRecipient")
-  actedNotifications Notification[] @relation("NotificationActor")
+  notifications      Notification[]      @relation("NotificationRecipient")
+  actedNotifications Notification[]      @relation("NotificationActor")
+  /// SCRUM-197: reportes de resultado que cargó como capitán.
+  matchResultReports MatchResultReport[]
 
   @@map("users")
 }
 
 model Team {
-  id         String       @id @default(cuid())
-  name       String
-  sport      String // "futbol" | "basquetbol" | "otro" (validado en app)
-  logoUrl    String?
-  archived   Boolean      @default(false)
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
-  members    TeamMember[]
-  matchTeams MatchTeam[]
-  comunas    TeamComuna[]
-  posts      Post[]
+  id            String         @id @default(cuid())
+  name          String
+  sport         String // "futbol" | "basquetbol" | "otro" (validado en app)
+  logoUrl       String?
+  archived      Boolean        @default(false)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  members       TeamMember[]
+  matchTeams    MatchTeam[]
+  comunas       TeamComuna[]
+  posts         Post[]
   notifications Notification[]
 }
 
@@ -106,27 +108,37 @@ model Venue {
 // soporta CHECK). Cancelación = soft (status "cancelado", la fila se conserva).
 // FKs venue/owner: onDelete RESTRICT (default) — Venue y User usan soft-delete.
 model Match {
-  id               String      @id @default(cuid())
+  id               String         @id @default(cuid())
   sport            String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
   venueId          String
-  venue            Venue       @relation(fields: [venueId], references: [id])
+  venue            Venue          @relation(fields: [venueId], references: [id])
   startAt          DateTime
   endAt            DateTime
-  status           String      @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
+  status           String         @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
   ownerId          String
-  owner            User        @relation("MatchOwner", fields: [ownerId], references: [id])
+  owner            User           @relation("MatchOwner", fields: [ownerId], references: [id])
   teams            MatchTeam[]
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
   // SCRUM-19: registro de la cancelación (DELETE /api/matches/:id). null en los
   // no cancelados y en los cancelados legados (antes de SCRUM-19 o por archivar equipo).
   cancelledAt      DateTime?
   cancelledById    String?
-  cancelledBy      User?       @relation("MatchCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  cancelledBy      User?          @relation("MatchCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
   /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
-  lateCancellation Boolean     @default(false)
+  lateCancellation Boolean        @default(false)
   posts            Post[]
   notifications    Notification[]
+  // SCRUM-197: cierre del partido. NULL = sin cerrar. "jugado" | "no_jugado"
+  // (token interno; la API expone PLAYED / NOT_PLAYED). `status` NO cambia: un
+  // partido cerrado sigue "confirmado" (compatibilidad con clientes actuales).
+  // resultHome = goles del equipo side "proponente"; resultAway = del "rival".
+  // CHECK "matches_closure_check" (migración match_closure): coherencia de las 4
+  // columnas y cerrado ⇒ status = 'confirmado' (un cerrado no se cancela).
+  closureStatus    String?
+  resultHome       Int?
+  resultAway       Int?
+  closedAt         DateTime?
 
   @@index([venueId])
   @@index([ownerId])
@@ -149,11 +161,13 @@ model Match {
 // validado en app). NULL solo en partidos legados de SCRUM-17 (sin backfill).
 // El rival se identifica SIEMPRE por side, nunca por la capitanía actual.
 model MatchTeam {
-  matchId String
-  teamId  String
-  side    String? // "proponente" | "rival" | null (legado)
-  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  team    Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId      String
+  teamId       String
+  side         String? // "proponente" | "rival" | null (legado)
+  match        Match              @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team         Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  /// SCRUM-197: reporte de resultado de este equipo para este partido (0..1).
+  resultReport MatchResultReport?
 
   @@id([matchId, teamId])
   @@index([teamId])
@@ -212,20 +226,20 @@ model TeamComuna {
 // FKs: autor CASCADE; comuna RESTRICT (catálogo); equipo CASCADE (los equipos
 // se archivan, no se borran); partido SET NULL (los partidos tampoco se borran).
 model Post {
-  id           String        @id @default(cuid())
-  authorId     String
-  author       User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
-  body         String        @db.VarChar(500)
-  audienceType String // "comuna" | "team" (CHECK en la base)
-  comunaId     String?
-  comuna       Comuna?       @relation(fields: [comunaId], references: [id], onDelete: Restrict)
-  teamId       String?
-  team         Team?         @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  matchId      String?
-  match        Match?        @relation(fields: [matchId], references: [id], onDelete: SetNull)
-  createdAt    DateTime      @default(now())
-  comments     PostComment[]
-  cheers       PostCheer[]
+  id            String         @id @default(cuid())
+  authorId      String
+  author        User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body          String         @db.VarChar(500)
+  audienceType  String // "comuna" | "team" (CHECK en la base)
+  comunaId      String?
+  comuna        Comuna?        @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  teamId        String?
+  team          Team?          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId       String?
+  match         Match?         @relation(fields: [matchId], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  comments      PostComment[]
+  cheers        PostCheer[]
   notifications Notification[]
 
   // Feed por cursor (createdAt desc, id desc) filtrado por comuna o por equipo.
@@ -238,13 +252,13 @@ model Post {
 // SCRUM-170: comentarios (los usa SCRUM-171; la tabla se crea ya para que esa
 // tarjeta no necesite migración). Listado por (postId, createdAt asc, id asc).
 model PostComment {
-  id        String   @id @default(cuid())
-  postId    String
-  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
-  authorId  String
-  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
-  body      String   @db.VarChar(300)
-  createdAt DateTime @default(now())
+  id            String         @id @default(cuid())
+  postId        String
+  post          Post           @relation(fields: [postId], references: [id], onDelete: Cascade)
+  authorId      String
+  author        User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body          String         @db.VarChar(300)
+  createdAt     DateTime       @default(now())
   notifications Notification[]
 
   @@index([postId, createdAt, id])
@@ -304,4 +318,32 @@ model Notification {
   @@index([postId])
   @@index([commentId])
   @@map("notifications")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-197 (épica SCRUM-192, match-path): cierre del partido.
+// Un reporte de resultado por partido y por equipo: la PK compuesta lo garantiza
+// en la base, y la FK compuesta a match_teams garantiza que el equipo que
+// reporta ES uno de los dos del partido. `home` = goles del equipo side
+// "proponente", `away` = goles del "rival" (orden local/visita del contrato).
+// Prisma no modela CHECK: la migración crea "match_result_reports_shape_check"
+// (notPlayed ⇒ sin marcador; si no, home y away entre 0 y 99).
+// El reporte se puede corregir mientras el partido no esté cerrado; al cerrar
+// queda congelado (el servicio ya no escribe y responde 409).
+// reportedById: SET NULL (el reporte es del equipo, no de la persona).
+model MatchResultReport {
+  matchId      String
+  teamId       String
+  reportedById String?
+  notPlayed    Boolean   @default(false)
+  home         Int?
+  away         Int?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  matchTeam    MatchTeam @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  reportedBy   User?     @relation(fields: [reportedById], references: [id], onDelete: SetNull)
+
+  @@id([matchId, teamId])
+  @@index([reportedById])
+  @@map("match_result_reports")
 }

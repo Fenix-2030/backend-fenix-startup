@@ -85,6 +85,7 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     expect(Object.keys(detail).sort()).toEqual(
       [
         'cancellation',
+        'closure',
         'createdAt',
         'endAt',
         'id',
