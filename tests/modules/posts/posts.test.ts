@@ -253,16 +253,17 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
       expect(create).not.toHaveBeenCalled();
     });
 
-    describe('SCRUM-199: resultado adjunto (matchId)', () => {
+    describe('SCRUM-199: partido adjunto (próximo como siempre, o resultado de uno jugado)', () => {
       const teams = [
         { teamId: 'cteamA', side: 'proponente' },
         { teamId: 'cteamB', side: 'rival' },
       ];
+      type StubMatch = { status: string; closureStatus: string | null; teams: { teamId: string; side: string | null }[] };
 
-      function stubMatch(match: { closureStatus: string | null; teams: { teamId: string; side: string | null }[] } | null) {
+      function stubMatch(match: StubMatch | null, inTx: { closureStatus: string | null } | null = match) {
         const find = jest.spyOn(prisma.match, 'findUnique');
         find.mockResolvedValueOnce(match as never);
-        find.mockResolvedValueOnce((match ? { closureStatus: match.closureStatus } : null) as never);
+        find.mockResolvedValueOnce(inTx as never);
         return find;
       }
 
@@ -272,19 +273,53 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
         return jest.spyOn(prisma, '$queryRaw').mockResolvedValue(locked as never);
       }
 
-      beforeEach(() => {
+      function stubReports(count: number) {
+        return jest.spyOn(prisma.matchResultReport, 'count').mockResolvedValue(count as never);
+      }
+
+      function reset() {
+        jest.restoreAllMocks();
         jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
+      }
+
+      function send(payload: object) {
+        return request(app).post('/api/posts').set('Authorization', bearer(me)).send(payload);
+      }
+
+      beforeEach(() => {
+        reset();
+      });
+
+      it('partido no cerrado (propuesto, confirmado, cancelado): basta ser miembro, sin transacción; jugador incluido', async () => {
+        for (const status of ['propuesto', 'confirmado', 'cancelado', 'rechazado']) {
+          reset();
+          stubMatch({ status, closureStatus: null, teams });
+          const lock = stubMemberships([{ teamId: 'cteamA', role: 'jugador' }]);
+          stubReports(1);
+          const create = jest.spyOn(prisma.post, 'create').mockResolvedValue(row({ authorId: me.id }) as never);
+          const res = await send({ ...body, matchId: 'cmatch1' });
+          expect({ status, code: res.status }).toEqual({ status, code: 201 });
+          expect(lock).not.toHaveBeenCalled();
+          expect((create.mock.calls[0][0] as { data: { matchId: string } }).data.matchId).toBe('cmatch1');
+        }
+      });
+
+      it('partido no jugado sin texto → 400 de body (el texto solo es opcional en un resultado)', async () => {
+        stubMatch({ status: 'confirmado', closureStatus: null, teams });
+        stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
+        const create = jest.spyOn(prisma.post, 'create');
+        const res = await send({ audience: { type: 'comuna', id: 'nunoa' }, matchId: 'cmatch1' });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([{ field: 'body', message: expect.any(String) }]);
+        expect(create).not.toHaveBeenCalled();
       });
 
       it('capitán de un partido jugado → 201 en UNA transacción con lock de su membresía; texto opcional', async () => {
-        stubMatch({ closureStatus: 'jugado', teams });
+        stubMatch({ status: 'confirmado', closureStatus: 'jugado', teams });
         const lock = stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
         const create = jest.spyOn(prisma.post, 'create').mockResolvedValue(row({ authorId: me.id }) as never);
 
-        const res = await request(app)
-          .post('/api/posts')
-          .set('Authorization', bearer(me))
-          .send({ audience: { type: 'comuna', id: 'nunoa' }, matchId: 'cmatch1' });
+        const res = await send({ audience: { type: 'comuna', id: 'nunoa' }, matchId: 'cmatch1' });
 
         expect(res.status).toBe(201);
         expect(lock).toHaveBeenCalledTimes(1);
@@ -302,12 +337,11 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
         const create = jest.spyOn(prisma.post, 'create');
         stubMatch(null);
         stubMemberships([]);
-        const missing = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cnope' });
-        jest.restoreAllMocks();
-        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-        stubMatch({ closureStatus: 'jugado', teams });
+        const missing = await send({ ...body, matchId: 'cnope' });
+        reset();
+        stubMatch({ status: 'confirmado', closureStatus: 'jugado', teams });
         stubMemberships([]);
-        const foreign = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cforeign' });
+        const foreign = await send({ ...body, matchId: 'cforeign' });
 
         for (const res of [missing, foreign]) {
           expect(res.status).toBe(404);
@@ -317,16 +351,19 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
         expect(create).not.toHaveBeenCalled();
       });
 
-      it('jugador (no capitán) o capitán de un partido legado sin lados → 403 NOT_MATCH_CAPTAIN', async () => {
+      it('partido jugado: jugador (no capitán) o capitán de un legado sin lados → 403 NOT_MATCH_CAPTAIN', async () => {
         const create = jest.spyOn(prisma.post, 'create');
-        stubMatch({ closureStatus: 'jugado', teams });
+        stubMatch({ status: 'confirmado', closureStatus: 'jugado', teams });
         stubMemberships([{ teamId: 'cteamA', role: 'jugador' }]);
-        const player = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
-        jest.restoreAllMocks();
-        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-        stubMatch({ closureStatus: 'jugado', teams: [{ teamId: 'cteamA', side: null }, { teamId: 'cteamB', side: null }] });
+        const player = await send({ ...body, matchId: 'cm' });
+        reset();
+        stubMatch({
+          status: 'confirmado',
+          closureStatus: 'jugado',
+          teams: [{ teamId: 'cteamA', side: null }, { teamId: 'cteamB', side: null }],
+        });
         stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
-        const legacy = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+        const legacy = await send({ ...body, matchId: 'cm' });
 
         for (const res of [player, legacy]) {
           expect(res.status).toBe(403);
@@ -337,14 +374,18 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
         expect(create).not.toHaveBeenCalled();
       });
 
-      it('sin cerrar o cerrado como "no se jugó" → 422 MATCH_NOT_PLAYED (después del 403)', async () => {
+      it('cerrado como "no se jugó" o en disputa (confirmado con 2 reportes sin cierre) → 422 MATCH_NOT_PLAYED', async () => {
         const create = jest.spyOn(prisma.post, 'create');
-        for (const closureStatus of [null, 'no_jugado']) {
-          jest.restoreAllMocks();
-          jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-          stubMatch({ closureStatus, teams });
+        const cases: [StubMatch, number][] = [
+          [{ status: 'confirmado', closureStatus: 'no_jugado', teams }, 0],
+          [{ status: 'confirmado', closureStatus: null, teams }, 2],
+        ];
+        for (const [match, reports] of cases) {
+          reset();
+          stubMatch(match);
           stubMemberships([{ teamId: 'cteamB', role: 'capitan' }]);
-          const res = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
+          stubReports(reports);
+          const res = await send({ ...body, matchId: 'cm' });
           expect(res.status).toBe(422);
           expect(res.body).toEqual({
             status: 'error',
@@ -357,37 +398,26 @@ describe('Muro: publicaciones (SCRUM-170)', () => {
 
       it('bajo lock: destituido entre el pre-chequeo y la transacción → 403; partido borrado → 404', async () => {
         const create = jest.spyOn(prisma.post, 'create');
-        stubMatch({ closureStatus: 'jugado', teams });
+        const played: StubMatch = { status: 'confirmado', closureStatus: 'jugado', teams };
+        stubMatch(played);
         stubMemberships([{ teamId: 'cteamA', role: 'capitan' }], [{ role: 'jugador' }]);
-        const demoted = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
-        expect(demoted.status).toBe(403);
+        expect((await send({ ...body, matchId: 'cm' })).status).toBe(403);
 
-        jest.restoreAllMocks();
-        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-        const find = jest.spyOn(prisma.match, 'findUnique');
-        find.mockResolvedValueOnce({ closureStatus: 'jugado', teams } as never).mockResolvedValueOnce(null as never);
+        reset();
+        stubMatch(played, null);
         stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
-        const gone = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
-        expect(gone.status).toBe(404);
+        expect((await send({ ...body, matchId: 'cm' })).status).toBe(404);
 
-        jest.restoreAllMocks();
-        jest.spyOn(prisma.userComuna, 'count').mockResolvedValue(1 as never);
-        jest
-          .spyOn(prisma.match, 'findUnique')
-          .mockResolvedValueOnce({ closureStatus: 'jugado', teams } as never)
-          .mockResolvedValueOnce({ closureStatus: 'no_jugado' } as never);
+        reset();
+        stubMatch(played, { closureStatus: 'no_jugado' });
         stubMemberships([{ teamId: 'cteamA', role: 'capitan' }]);
-        const changed = await request(app).post('/api/posts').set('Authorization', bearer(me)).send({ ...body, matchId: 'cm' });
-        expect(changed.status).toBe(422);
+        expect((await send({ ...body, matchId: 'cm' })).status).toBe(422);
         expect(create).not.toHaveBeenCalled();
       });
 
       it('con partido el texto, si viene, pasa por el filtro de groserías', async () => {
         const find = jest.spyOn(prisma.match, 'findUnique');
-        const res = await request(app)
-          .post('/api/posts')
-          .set('Authorization', bearer(me))
-          .send({ ...body, body: 'aweonao', matchId: 'cm' });
+        const res = await send({ ...body, body: 'aweonao', matchId: 'cm' });
         expect(res.status).toBe(422);
         expect(res.body.errors[0].code).toBe('OFFENSIVE_CONTENT');
         expect(find).not.toHaveBeenCalled();

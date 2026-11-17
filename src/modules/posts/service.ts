@@ -16,6 +16,7 @@ import {
   type PostView,
 } from './serialization';
 import {
+  BODY_ERROR,
   encodeCursor,
   type CreateCommentInput,
   type CreatePostInput,
@@ -34,7 +35,10 @@ export const POST_NOT_FOUND_MESSAGE = 'Publicación no encontrada';
 export const MATCH_NOT_FOUND_MESSAGE = 'Partido no encontrado';
 /** SCRUM-199: códigos y textos del partido adjunto (van en `errors[0].code`). */
 export const MATCH_NOT_PLAYED_CODE = 'MATCH_NOT_PLAYED';
-export const MATCH_NOT_PLAYED_MESSAGE = 'Solo se publica el resultado de un partido confirmado como jugado';
+export const MATCH_NOT_PLAYED_MESSAGE =
+  'Este partido no se puede adjuntar: se cerró como no jugado o los marcadores no coinciden';
+/** Mismo texto que la ruta usa para los 400 de validación. */
+export const POST_INVALID_MESSAGE = 'Datos de publicación inválidos';
 export const NOT_MATCH_CAPTAIN_CODE = 'NOT_MATCH_CAPTAIN';
 export const NOT_MATCH_CAPTAIN_MESSAGE = 'Solo los capitanes de los dos equipos pueden publicar este resultado';
 export const CANNOT_DELETE_POST_MESSAGE = 'Solo el autor o el capitán del equipo pueden borrar esta publicación';
@@ -146,9 +150,16 @@ export class PostsService {
   /**
    * POST /api/posts. Orden de chequeos: 400 (validación, en la ruta) → 422
    * OFFENSIVE_CONTENT → 403 NOT_IN_AUDIENCE (reglas del muro, iguales con o
-   * sin partido) → partido adjunto (SCRUM-199, ver `captainTeamsForResult`).
-   * Con partido, la publicación se crea en UNA transacción que antes bloquea
-   * (FOR SHARE) mi membresía de capitán y relee el cierre del partido.
+   * sin partido) → partido adjunto (`attachmentOf`).
+   * Partido adjunto, dos casos (SCRUM-199 conserva "Adjuntar partido" de SCRUM-170/180):
+   * - NO cerrado (propuesto, confirmado próximo o terminado sin cerrar,
+   *   rechazado, cancelado): regla de siempre, basta ser miembro de uno de sus
+   *   equipos; el texto es obligatorio. Un partido EN DISPUTA (dos reportes
+   *   distintos sin cierre) se rechaza con 422 MATCH_NOT_PLAYED.
+   * - Cerrado como JUGADO (publicación de resultado): solo un capitán ACTUAL de
+   *   uno de los dos equipos; el texto es opcional. Se crea en UNA transacción
+   *   que bloquea (FOR SHARE) la membresía de capitán y relee el cierre.
+   * - Cerrado como "no se jugó": 422 MATCH_NOT_PLAYED.
    */
   async create(userId: string, input: CreatePostInput): Promise<PostView> {
     if (input.body.length > 0) {
@@ -163,12 +174,17 @@ export class PostsService {
       teamId: input.audience.type === 'team' ? input.audience.id : null,
       matchId: input.matchId,
     };
-    if (input.matchId === null) {
+    const attachment = input.matchId === null ? null : await this.attachmentOf(userId, input.matchId);
+    if (attachment === null || attachment.kind === 'upcoming') {
+      if (input.body.length === 0) {
+        // El texto solo es opcional en una publicación de resultado (partido jugado).
+        throw new ApiError(400, POST_INVALID_MESSAGE, [{ field: 'body', message: BODY_ERROR }]);
+      }
       const created = await prisma.post.create({ data, select: postViewSelect(userId) });
       return toPostView(created, userId);
     }
-    const matchId = input.matchId;
-    const captainTeamIds = await this.captainTeamsForResult(userId, matchId);
+    const matchId = input.matchId as string;
+    const captainTeamIds = attachment.captainTeamIds;
     const created = await prisma.$transaction(async (tx) => {
       await setLockTimeout(tx);
       // Orden global de locks (src/utils/dbLocks.ts): TeamMember → matches. Mi
@@ -367,19 +383,19 @@ export class PostsService {
   }
 
   /**
-   * SCRUM-199 · pre-chequeo del partido adjunto (respuestas claras, sin lock):
-   * - 404 si no existe o no juega ningún equipo del que soy miembro (no se
-   *   distingue cuál: no revela existencia);
-   * - 403 NOT_MATCH_CAPTAIN si no soy capitán ACTUAL de uno de sus dos equipos
-   *   con lado ('proponente' / 'rival'; un partido legado sin lados no se publica);
-   * - 422 MATCH_NOT_PLAYED si no está cerrado como jugado (sin cerrar, en
-   *   disputa, cerrado como "no se jugó", cancelado, propuesto…).
-   * Devuelve los equipos del partido que capitaneo (para bloquear la membresía).
+   * Pre-chequeo del partido adjunto (sin lock):
+   * - 404 si no existe o no juega ningún equipo del que soy miembro (regla de
+   *   SCRUM-170; no se distingue cuál: no revela existencia);
+   * - cerrado como "no se jugó" → 422 MATCH_NOT_PLAYED;
+   * - cerrado como jugado → `result` con los equipos que capitaneo (con lado
+   *   'proponente' / 'rival'); si no capitaneo ninguno → 403 NOT_MATCH_CAPTAIN;
+   * - sin cerrar: confirmado con DOS reportes (si coincidieran estaría cerrado)
+   *   = en disputa → 422 MATCH_NOT_PLAYED; cualquier otro → `upcoming`.
    */
-  private async captainTeamsForResult(userId: string, matchId: string): Promise<string[]> {
+  private async attachmentOf(userId: string, matchId: string): Promise<MatchAttachment> {
     const match = await prisma.match.findUnique({
       where: { id: matchId },
-      select: { closureStatus: true, teams: { select: { teamId: true, side: true } } },
+      select: { status: true, closureStatus: true, teams: { select: { teamId: true, side: true } } },
     });
     const teamIds = match ? match.teams.map((t) => t.teamId) : [];
     const memberships =
@@ -392,22 +408,31 @@ export class PostsService {
     if (!match || memberships.length === 0) {
       throw matchNotFoundError();
     }
-    const sided = new Set(
-      match.teams.filter((t) => t.side === 'proponente' || t.side === 'rival').map((t) => t.teamId),
-    );
-    const captainOf = memberships
-      .filter((m) => m.role === 'capitan' && sided.has(m.teamId))
-      .map((m) => m.teamId)
-      .sort();
-    if (captainOf.length === 0) {
-      throw notMatchCaptainError();
+    if (match.closureStatus === 'jugado') {
+      const sided = new Set(
+        match.teams.filter((t) => t.side === 'proponente' || t.side === 'rival').map((t) => t.teamId),
+      );
+      const captainTeamIds = memberships
+        .filter((m) => m.role === 'capitan' && sided.has(m.teamId))
+        .map((m) => m.teamId)
+        .sort();
+      if (captainTeamIds.length === 0) {
+        throw notMatchCaptainError();
+      }
+      return { kind: 'result', captainTeamIds };
     }
-    if (match.closureStatus !== 'jugado') {
+    if (match.closureStatus !== null) {
       throw matchNotPlayedError();
     }
-    return captainOf;
+    if (match.status === 'confirmado' && (await prisma.matchResultReport.count({ where: { matchId } })) >= 2) {
+      throw matchNotPlayedError();
+    }
+    return { kind: 'upcoming' };
   }
 }
+
+/** Cómo se adjunta un partido: regla de siempre (`upcoming`) o publicación de resultado. */
+type MatchAttachment = { kind: 'upcoming' } | { kind: 'result'; captainTeamIds: string[] };
 
 function matchNotFoundError(): ApiError {
   return new ApiError(404, MATCH_NOT_FOUND_MESSAGE, [{ field: 'matchId', message: MATCH_NOT_FOUND_MESSAGE }]);

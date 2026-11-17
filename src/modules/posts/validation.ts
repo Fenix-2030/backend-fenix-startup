@@ -6,7 +6,8 @@ import { asRecord, type ValidationResult } from '../../utils/validation';
  * SCRUM-170 · Validación del Muro. Shapes y límites EXACTOS del contrato
  * congelado (épica SCRUM-169, v1 2026-11-12):
  *   POST /api/posts  body { body: string 1..500, audience: { type: 'comuna'|'team', id }, matchId? }
- *   SCRUM-199: con `matchId`, `body` puede omitirse o ir vacío (se guarda '').
+ *   SCRUM-199: con `matchId`, `body` puede omitirse o ir vacío (se guarda ''); el
+ *   servicio lo acepta solo si el partido está cerrado como jugado.
  *   GET  /api/posts  query filter=all|team|comunas, limit 1..50 (20), cursor opaco
  * Claves desconocidas (body, audience o query) → 400.
  */
@@ -152,9 +153,11 @@ export function validateCreatePost(body: unknown): ValidationResult<CreatePostIn
       matchId = body.matchId;
     }
   }
-  // SCRUM-199: con un partido adjunto el texto es OPCIONAL (el resultado ya dice
-  // algo): ausente, null o solo espacios se guarda como ''. Si trae texto, pasa
-  // por la MISMA validación (y después por el filtro de groserías).
+  // SCRUM-199: con un partido adjunto el texto PUEDE venir vacío (ausente, null o
+  // solo espacios → ''). El servicio solo lo acepta si el partido está cerrado
+  // como jugado (publicación de resultado); con cualquier otro partido responde
+  // el mismo 400 de `body`. Si trae texto, pasa por la MISMA validación (y
+  // después por el filtro de groserías).
   const text =
     matchId !== null && isBlankText(body.body)
       ? { errors: [], value: '' }

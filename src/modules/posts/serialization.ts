@@ -18,20 +18,15 @@ export interface PostMatchSideView {
 }
 
 /**
- * Partido adjunto a una publicación.
- * SCRUM-199 (contrato §4 de SCRUM-192): `id, home, away, result, playedAt,
- * venueName`, LEÍDOS del partido en la misma consulta del feed (nada se copia
- * como texto en la publicación). home = equipo side 'proponente', away = side
- * 'rival' (mismo mapeo que el cierre de SCRUM-197). `result` = marcador
- * confirmado; `playedAt` = inicio del partido (ISO 8601 UTC).
- * Desde SCRUM-199 solo se adjuntan partidos cerrados como jugado, así que en
- * toda publicación NUEVA `result` y `home`/`away` vienen llenos. Pueden venir
- * `null` SOLO en publicaciones anteriores (SCRUM-170 permitía adjuntar partidos
- * próximos): `result` si ese partido no se cerró como jugado, `home`/`away` si
- * es un partido legado sin lados.
- * COMPATIBILIDAD (deprecado): `status, startAt, endAt, venue, teams` son el
- * shape de SCRUM-170 que lee el frontend desplegado (tarjeta versus); se
- * mantienen hasta que el frontend de SCRUM-199 esté en producción.
+ * Partido adjunto a una publicación. Campos de SCRUM-170 (`status, startAt,
+ * endAt, venue, teams`, tarjeta versus de "Adjuntar partido") más los de
+ * SCRUM-199 (contrato §4 de SCRUM-192): `home, away, result, playedAt,
+ * venueName`. Todo se LEE del partido en la misma consulta del feed (nada se
+ * copia como texto). home = equipo side 'proponente', away = side 'rival'
+ * (mismo mapeo que el cierre de SCRUM-197); `playedAt` = inicio del partido.
+ * `result` = marcador confirmado, `null` si el partido no está cerrado como
+ * jugado (partido próximo, sin cerrar, cancelado…). `home`/`away` son `null`
+ * solo en partidos legados sin lados.
  */
 export interface PostMatchView {
   id: string;
@@ -40,15 +35,10 @@ export interface PostMatchView {
   result: { home: number; away: number } | null;
   playedAt: string;
   venueName: string;
-  /** @deprecated SCRUM-170; usar los campos de SCRUM-199. */
   status: string;
-  /** @deprecated SCRUM-170; usar `playedAt`. */
   startAt: string;
-  /** @deprecated SCRUM-170. */
   endAt: string;
-  /** @deprecated SCRUM-170; usar `venueName`. */
   venue: NamedRef;
-  /** @deprecated SCRUM-170; usar `home` / `away`. */
   teams: { proponente: NamedRef | null; rival: NamedRef | null };
 }
 

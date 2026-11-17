@@ -232,21 +232,32 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
     expect((await feed(world.proposer, '?filter=otro')).status).toBe(400);
   });
 
-  it('AC8 (SCRUM-199): matchId ajeno o inexistente → 404; partido no jugado → 422; jugador → 403', async () => {
+  it('AC8: matchId de un partido sin equipos del autor → 404; inexistente → 404; válido → match serializado', async () => {
     const matchId = await insertMatch(world, { status: 'confirmado' });
 
     const foreign = await post(neighbor, { body: 'hola', audience: { type: 'comuna', id: 'nunoa' }, matchId });
     expect(foreign.status).toBe(404);
     const missing = await post(world.proposer, { body: 'hola', audience: { type: 'comuna', id: 'nunoa' }, matchId: 'no-existe' });
     expect(missing.status).toBe(404);
-    // Desde SCRUM-199 ya no se adjunta un partido próximo: solo el resultado de uno jugado.
-    const upcoming = await post(world.proposer, { body: '¡Se viene!', audience: { type: 'comuna', id: 'nunoa' }, matchId });
-    expect(upcoming.status).toBe(422);
-    expect(upcoming.body.errors[0].code).toBe('MATCH_NOT_PLAYED');
-    const player = await post(world.rivalPlayer, { body: '¡Se viene!', audience: { type: 'team', id: world.rivalTeamId }, matchId });
-    expect(player.status).toBe(403);
-    expect(player.body.errors[0].code).toBe('NOT_MATCH_CAPTAIN');
-    expect(await prisma.post.count()).toBe(0);
+
+    const ok = await post(world.rivalPlayer, { body: '¡Se viene!', audience: { type: 'team', id: world.rivalTeamId }, matchId });
+    expect(ok.status).toBe(201);
+    const match = await prisma.match.findUniqueOrThrow({ where: { id: matchId } });
+    expect(ok.body.data.match).toEqual({
+      id: matchId,
+      // SCRUM-199 (aditivo): campos del resultado; `result` null porque el partido no está jugado.
+      home: { teamId: world.proposerTeamId, name: 'A' },
+      away: { teamId: world.rivalTeamId, name: 'B' },
+      result: null,
+      playedAt: match.startAt.toISOString(),
+      venueName: 'Cancha Int',
+      status: 'confirmado',
+      startAt: match.startAt.toISOString(),
+      endAt: match.endAt.toISOString(),
+      venue: { id: world.venueId, name: 'Cancha Int' },
+      teams: { proponente: { id: world.proposerTeamId, name: 'A' }, rival: { id: world.rivalTeamId, name: 'B' } },
+    });
+    expect(await prisma.post.count()).toBe(1);
   });
 
   it('AC9: la publicación 11 en un minuto → 429 (por usuario)', async () => {
@@ -265,14 +276,8 @@ describeIntegration('Muro: publicaciones (SCRUM-170, Postgres real)', () => {
   it('AC10: ninguna respuesta incluye email ni claves fuera del contrato', async () => {
     // createUser usa el email como nombre: se cambia para poder buscar el email en la respuesta.
     await prisma.user.update({ where: { id: world.proposer.id }, data: { nombre: 'Capitán U' } });
-    // SCRUM-199: solo se adjunta un partido cerrado como jugado.
-    const matchId = await insertMatch(world, { status: 'confirmado', startAt: new Date('2026-02-01T12:00:00.000Z') });
-    await prisma.match.update({
-      where: { id: matchId },
-      data: { closureStatus: 'jugado', resultHome: 1, resultAway: 0, closedAt: new Date('2026-02-01T14:00:00.000Z') },
-    });
+    const matchId = await insertMatch(world);
     const created = await post(world.proposer, { body: 'hola', audience: { type: 'team', id: world.proposerTeamId }, matchId });
-    expect(created.status).toBe(201);
     const list = await feed(world.proposer);
     for (const view of [created.body.data, list.body.data.items[0]]) {
       expect(Object.keys(view).sort()).toEqual(

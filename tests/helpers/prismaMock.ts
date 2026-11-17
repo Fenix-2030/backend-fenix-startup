@@ -376,7 +376,11 @@ interface MockClient {
     deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
   };
   matchResultReport: {
-    findMany(args: { where: { matchId: string }; select?: Record<string, boolean> }): Promise<Partial<StoredResultReport>[]>;
+    findMany(args: {
+      where: { matchId: string | { in: string[] } };
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport>[]>;
+    count(args: { where: { matchId: string } }): Promise<number>;
     findUnique(args: {
       where: { matchId_teamId: { matchId: string; teamId: string } };
       select?: Record<string, boolean>;
@@ -1337,6 +1341,14 @@ const prisma: MockClient = {
       return [...resultReportsByKey.values()]
         .filter((report) => ids.includes(report.matchId))
         .map((report) => selectReportFields(report, args.select));
+    },
+    /** SCRUM-199: reportes de un partido (detectar "en disputa" al adjuntarlo a una publicación). */
+    async count(args: { where: { matchId: string } }): Promise<number> {
+      const unsupported = Object.keys(args.where ?? {}).filter((key) => key !== 'matchId');
+      if (unsupported.length > 0 || typeof args.where?.matchId !== 'string') {
+        throw new Error(`prismaMock: matchResultReport.count solo soporta where { matchId }`);
+      }
+      return [...resultReportsByKey.values()].filter((report) => report.matchId === args.where.matchId).length;
     },
     async findUnique(args: {
       where: { matchId_teamId: { matchId: string; teamId: string } };
