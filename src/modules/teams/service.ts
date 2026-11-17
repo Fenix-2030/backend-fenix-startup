@@ -280,6 +280,9 @@ export class TeamsService {
       }
       throw err;
     }
+    // SCRUM-192: sin TEAM_MEMBER_JOINED a propósito. Quien agrega es el capitán, el único
+    // destinatario de ese aviso (nunca se notifica al propio actor). Solo notifica la aceptación
+    // de un enlace (invites/service.ts → onMemberJoined).
     // Solo el capitán llega aquí (requireCaptain): la respuesta lleva el email (SCRUM-96, AC-3).
     return toMemberView(
       { ...member, user: { id: user.id, email: user.email, nombre: user.nombre } },
