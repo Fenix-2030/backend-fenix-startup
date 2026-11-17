@@ -5,6 +5,7 @@ import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
 import { comunasRouter } from './modules/comunas/routes';
+import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
 import { matchesRouter } from './modules/matches/routes';
 import { notificationsRouter } from './modules/notifications/routes';
 import { postsRouter } from './modules/posts/routes';
@@ -126,6 +127,11 @@ export interface AppOptions {
   trustProxy?: number;
   /** SCRUM-14: verificador de ID tokens de Google (null = login con Google desactivado). */
   googleVerifier?: GoogleVerifier | null;
+  /**
+   * SCRUM-193: origen de la app web para los enlaces de invitación (`APP_BASE_URL`).
+   * null/ausente = primer origen de `corsOrigins`.
+   */
+  appBaseUrl?: string | null;
 }
 
 /**
@@ -181,6 +187,18 @@ export function createApp(options: AppOptions = {}): express.Express {
   // necesita antes del login) y perfil del usuario autenticado.
   app.use('/api/comunas', comunasRouter());
   app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // SCRUM-193 (contrato SCRUM-192 §1): invitación por enlace. `url` del enlace =
+  // `<origen de la app>/i/<token>`. El origen sale de APP_BASE_URL si está definida; si no,
+  // del primer origen de CORS_ORIGINS (con un solo origen, que es el caso normal, coinciden).
+  const inviteOptions = {
+    jwtSecret: options.jwtSecret ?? '',
+    appBaseUrl: options.appBaseUrl ?? corsOrigins[0] ?? DEFAULT_CORS_ORIGIN,
+  };
+  // Rutas del capitán: van ANTES de teamsRouter y solo atienden /:teamId/invite-link…
+  app.use('/api/teams', teamInviteLinkRouter(inviteOptions));
+  // Vista pública (sin sesión) y aceptación (con sesión) por token.
+  app.use('/api/invites', invitesRouter(inviteOptions));
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));

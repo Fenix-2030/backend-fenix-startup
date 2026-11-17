@@ -1,5 +1,6 @@
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
+import { clock } from '../../utils/clock';
 import { lockPendingMatchesOfTeam, lockTeamForUpdate, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
@@ -377,6 +378,7 @@ export class TeamsService {
    * si es `jugador`. Si no borró nada se relee: 404 si ya no es miembro
    * (doble remove), 409 si ahora es capitán. SCRUM-153: antes, `FOR SHARE` del
    * equipo (orden global de dbLocks); archivado en paralelo → 404 sin borrar.
+   * SCRUM-193: si borró, anula además el enlace de invitación vigente del equipo.
    */
   async removeMember(userId: string, teamId: string, targetUserId: string): Promise<void> {
     await this.requireCaptain(userId, teamId);
@@ -391,6 +393,15 @@ export class TeamsService {
         where: { teamId, userId: targetUserId, role: 'jugador' },
       });
       if (removed.count === 1) {
+        // SCRUM-193 (review de seguridad, M2): el enlace de invitación vigente se anula en la
+        // MISMA transacción, para que la persona quitada no vuelva a entrar con él. El capitán
+        // obtiene uno nuevo con POST /invite-link. Orden de locks: Team (FOR SHARE, arriba) →
+        // TeamMember → team_invite_links; aceptar y crear/rotar toman FOR NO KEY UPDATE del
+        // equipo, que choca con este FOR SHARE, así que quedan serializados contra esta baja.
+        await tx.teamInviteLink.updateMany({
+          where: { teamId, revokedAt: null },
+          data: { revokedAt: clock.now() },
+        });
         return;
       }
       const current = await tx.teamMember.findUnique({

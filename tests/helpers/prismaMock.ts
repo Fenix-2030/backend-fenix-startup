@@ -258,6 +258,93 @@ function spyOnlyDelegate(model: string): SpyOnlyDelegate {
   return Object.fromEntries(methods.map((m) => [m, spyOnlyMethod(`${model}.${m}`)])) as SpyOnlyDelegate;
 }
 
+/**
+ * SCRUM-193: enlaces de invitación en memoria. `where` soporta SOLO lo que usan
+ * los servicios (id, token, teamId, `revokedAt: null`, `expiresAt: { gt }`);
+ * otra clave LANZA. El índice único parcial (un enlace sin anular por equipo) y
+ * la unicidad del token se emulan con P2002. `findUnique` admite `include: { team: true }`.
+ */
+export interface StoredInviteLink {
+  id: string;
+  teamId: string;
+  token: string;
+  createdById: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
+interface InviteLinkWhere {
+  id?: string;
+  token?: string;
+  teamId?: string;
+  revokedAt?: null;
+  expiresAt?: { gt: Date };
+}
+
+const inviteLinks: StoredInviteLink[] = [];
+const INVITE_LINK_WHERE_KEYS = new Set(['id', 'token', 'teamId', 'revokedAt', 'expiresAt']);
+
+function inviteLinkMatches(row: StoredInviteLink, where: InviteLinkWhere): boolean {
+  const unsupported = Object.keys(where).find((key) => !INVITE_LINK_WHERE_KEYS.has(key));
+  if (unsupported) {
+    throw new Error(`prismaMock: teamInviteLink where no soportado: ${unsupported}`);
+  }
+  return (
+    (where.id === undefined || row.id === where.id) &&
+    (where.token === undefined || row.token === where.token) &&
+    (where.teamId === undefined || row.teamId === where.teamId) &&
+    (!('revokedAt' in where) || row.revokedAt === null) &&
+    (where.expiresAt === undefined || row.expiresAt.getTime() > where.expiresAt.gt.getTime())
+  );
+}
+
+function insertInviteLink(data: Omit<StoredInviteLink, 'id' | 'revokedAt'> & { revokedAt?: Date | null }): StoredInviteLink {
+  if (inviteLinks.some((row) => row.token === data.token)) {
+    throw uniqueConstraintError('token');
+  }
+  const revokedAt = data.revokedAt ?? null;
+  if (revokedAt === null && inviteLinks.some((row) => row.teamId === data.teamId && row.revokedAt === null)) {
+    throw uniqueConstraintError('teamId');
+  }
+  const row: StoredInviteLink = { ...data, id: `mock-invite-link-${inviteLinks.length + 1}`, revokedAt };
+  inviteLinks.push(row);
+  return row;
+}
+
+const teamInviteLinkDelegate = {
+  async findFirst(args: { where: InviteLinkWhere }): Promise<StoredInviteLink | null> {
+    return inviteLinks.find((row) => inviteLinkMatches(row, args.where)) ?? null;
+  },
+  async findUnique(args: {
+    where: { id?: string; token?: string };
+    include?: { team?: boolean };
+    select?: object;
+  }): Promise<(StoredInviteLink & { team?: StoredTeam | null }) | null> {
+    const row = inviteLinks.find((candidate) => inviteLinkMatches(candidate, args.where));
+    if (!row) {
+      return null;
+    }
+    return args.include?.team ? { ...row, team: teamsById.get(row.teamId) ?? null } : row;
+  },
+  async update(args: { where: { id: string }; data: Partial<StoredInviteLink> }): Promise<StoredInviteLink> {
+    const row = inviteLinks.find((candidate) => candidate.id === args.where.id);
+    if (!row) {
+      throw new Error(`prismaMock: teamInviteLink.update sin fila: ${args.where.id}`);
+    }
+    Object.assign(row, args.data);
+    return row;
+  },
+  async updateMany(args: { where: InviteLinkWhere; data: Partial<StoredInviteLink> }): Promise<{ count: number }> {
+    const rows = inviteLinks.filter((row) => inviteLinkMatches(row, args.where));
+    rows.forEach((row) => Object.assign(row, args.data));
+    return { count: rows.length };
+  },
+  async create(args: { data: Omit<StoredInviteLink, 'id' | 'revokedAt'> & { revokedAt?: Date | null } }): Promise<StoredInviteLink> {
+    return insertInviteLink(args.data);
+  },
+};
+
 interface MockClient {
   user: {
     create(args: {
@@ -408,6 +495,7 @@ interface MockClient {
     createMany(args: { data: StoredTeamComuna[] }): Promise<{ count: number }>;
     deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
   };
+  teamInviteLink: typeof teamInviteLinkDelegate;
   post: SpyOnlyDelegate;
   postComment: SpyOnlyDelegate;
   postCheer: SpyOnlyDelegate;
@@ -1432,6 +1520,8 @@ const prisma: MockClient = {
     },
   },
 
+  teamInviteLink: teamInviteLinkDelegate,
+
   post: spyOnlyDelegate('post'),
   postComment: spyOnlyDelegate('postComment'),
   postCheer: spyOnlyDelegate('postCheer'),
@@ -1498,6 +1588,11 @@ function emulateRawLock(query: RawQuery): unknown[] {
     const team = teamsById.get(query.values[0] as string);
     return team ? [{ id: team.id, archived: team.archived }] : [];
   }
+  if (/FROM "Team" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    rawLockLog.push('team:nokeyupdate');
+    const team = teamsById.get(query.values[0] as string);
+    return team ? [{ id: team.id, archived: team.archived }] : [];
+  }
   if (/FROM "TeamMember" WHERE "teamId" = \$1 AND "userId" = \$2 FOR SHARE$/.test(sql)) {
     rawLockLog.push('member:share');
     const member = findMember(query.values[0] as string, query.values[1] as string);
@@ -1542,6 +1637,7 @@ export function __resetMockPrisma(): void {
   resultReportsByKey.clear();
   userComunasByKey.clear();
   teamComunasByKey.clear();
+  inviteLinks.length = 0;
   notifications.length = 0;
   loadComunasCatalog();
   idCounter = 0;
@@ -1805,4 +1901,15 @@ export function __seedMatchTeam(input: {
   const link: StoredMatchTeam = { matchId: input.matchId, teamId: input.teamId, side: input.side ?? null };
   matchTeamsById.set(`${link.matchId}\u0000${link.teamId}`, link);
   return link;
+}
+
+/** SCRUM-193: siembra un enlace de invitación directamente en el store. */
+export function __seedInviteLink(
+  data: Omit<StoredInviteLink, 'id' | 'revokedAt'> & { revokedAt?: Date | null },
+): StoredInviteLink {
+  return insertInviteLink(data);
+}
+
+export function __storedInviteLinks(): StoredInviteLink[] {
+  return inviteLinks;
 }

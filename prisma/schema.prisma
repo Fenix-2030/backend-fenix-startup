@@ -39,14 +39,16 @@ model User {
 }
 
 model Team {
-  id            String         @id @default(cuid())
+  id            String           @id @default(cuid())
   name          String
   sport         String // "futbol" | "basquetbol" | "otro" (validado en app)
   logoUrl       String?
-  archived      Boolean        @default(false)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  archived      Boolean          @default(false)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
   members       TeamMember[]
+  /// SCRUM-193: enlaces de invitación (a lo sumo uno sin anular; ver TeamInviteLink).
+  inviteLinks   TeamInviteLink[]
   matchTeams    MatchTeam[]
   comunas       TeamComuna[]
   posts         Post[]
@@ -54,13 +56,17 @@ model Team {
 }
 
 model TeamMember {
-  id       String   @id @default(cuid())
-  teamId   String
-  userId   String
-  role     String   @default("jugador") // "capitan" | "jugador"
-  joinedAt DateTime @default(now())
-  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String          @id @default(cuid())
+  teamId       String
+  userId       String
+  role         String          @default("jugador") // "capitan" | "jugador"
+  joinedAt     DateTime        @default(now())
+  team         Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SCRUM-193: enlace de invitación por el que entró (null = alta por otra vía).
+  /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
+  inviteLinkId String?
+  inviteLink   TeamInviteLink? @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
@@ -69,6 +75,7 @@ model TeamMember {
 
   @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
   @@index([userId])
+  @@index([inviteLinkId]) // SCRUM-193: el SET NULL de la FK no recorre toda la tabla
 }
 
 // SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los
@@ -276,6 +283,31 @@ model PostCheer {
 
   @@id([postId, userId])
   @@map("post_cheers")
+}
+
+// SCRUM-193 (épica SCRUM-192): invitación al equipo por enlace. `token` = 32 bytes
+// de crypto.randomBytes en base64url (256 bits). Se guarda en claro porque el
+// contrato exige devolverle al capitán el enlace activo (un hash no lo permite);
+// ver "Decisiones de seguridad" en el PR. Vence en `expiresAt` (7 días) o al
+// anularse (`revokedAt`). Prisma no modela índices parciales: la migración
+// 20261116214244_team_invite_links crea "team_invite_links_one_active_per_team"
+// (único sobre teamId WHERE "revokedAt" IS NULL) → a lo sumo un enlace sin anular
+// por equipo, garantizado por la base. `createdById` es solo auditoría (sin FK:
+// los usuarios no se borran y así no se toca el modelo User).
+// Quién entró por el enlace: TeamMember.inviteLinkId (SET NULL si el enlace se borra).
+model TeamInviteLink {
+  id          String       @id @default(cuid())
+  teamId      String
+  team        Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  token       String       @unique
+  createdById String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  members     TeamMember[]
+
+  @@index([teamId])
+  @@map("team_invite_links")
 }
 
 // SCRUM-195 (épica SCRUM-192): notificaciones dentro de la app, una fila por

@@ -25,6 +25,13 @@ export interface Env {
   TRUST_PROXY: number;
   /** SCRUM-14: client ID OAuth web de Google. null = login con Google desactivado. */
   GOOGLE_CLIENT_ID: string | null;
+  /**
+   * SCRUM-193: origen de la app web (scheme://host[:puerto], sin path) con el
+   * que se arman los enlaces de invitación (`<origen>/i/<token>`). Opcional:
+   * null = se usa el primer origen de CORS_ORIGINS. Conviene definirla si
+   * CORS_ORIGINS lista más de un origen (preview, staging, segundo frontend).
+   */
+  APP_BASE_URL: string | null;
 }
 
 const DEFAULT_PORT = 3000;
@@ -32,17 +39,24 @@ const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
 const CORS_ORIGIN_PATTERN = /^https?:\/\/\S+$/;
 
 /** Origin canónico (como lo envía el navegador) o error si trae path/query/hash. */
-function normalizeCorsOrigin(value: string): string {
+function normalizeOrigin(value: string, variable: string): string {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new Error(`CORS_ORIGINS inválida: "${value}" debe ser una URL http(s) absoluta`);
+    throw new Error(`${variable} inválida: "${value}" debe ser una URL http(s) absoluta`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`${variable} inválida: "${value}" debe ser una URL http(s) absoluta`);
   }
   if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') {
-    throw new Error(`CORS_ORIGINS inválida: "${value}" debe ser solo scheme://host[:puerto], sin path`);
+    throw new Error(`${variable} inválida: "${value}" debe ser solo scheme://host[:puerto], sin path`);
   }
   return url.origin;
+}
+
+function normalizeCorsOrigin(value: string): string {
+  return normalizeOrigin(value, 'CORS_ORIGINS');
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
@@ -92,6 +106,14 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
         .map((origin) => origin.trim())
         .filter((origin) => origin.length > 0)
     : [DEFAULT_CORS_ORIGIN];
+  // SCRUM-193 (review): `CORS_ORIGINS=","` no es vacía pero no deja ningún origen tras el
+  // split. En producción es el mismo error de configuración que no definirla (SCRUM-52):
+  // CORS bloquearía al frontend y los enlaces de invitación caerían al origen de desarrollo.
+  if (nodeEnv === 'production' && corsOrigins.length === 0) {
+    throw new Error(
+      'CORS_ORIGINS es obligatoria en producción y no contiene ningún origen (ej: https://fenix-frontend.herokuapp.com)',
+    );
+  }
   for (const origin of corsOrigins) {
     if (!CORS_ORIGIN_PATTERN.test(origin)) {
       throw new Error(`CORS_ORIGINS inválida: "${origin}" debe ser una URL http(s) absoluta`);
@@ -128,6 +150,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error('GOOGLE_CLIENT_ID inválido: debe terminar en .apps.googleusercontent.com');
   }
 
+  const appBaseUrlRaw = source.APP_BASE_URL?.trim();
+  const appBaseUrl = appBaseUrlRaw ? normalizeOrigin(appBaseUrlRaw, 'APP_BASE_URL') : null;
+
   return {
     PORT: port,
     DATABASE_URL: databaseUrl,
@@ -137,5 +162,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     COOKIE_SECURE: cookieSecure,
     TRUST_PROXY: trustProxy,
     GOOGLE_CLIENT_ID: googleClientIdRaw || null,
+    APP_BASE_URL: appBaseUrl,
   };
 }
