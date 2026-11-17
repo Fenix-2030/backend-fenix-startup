@@ -1,6 +1,7 @@
 import { clock } from '../../utils/clock';
 import { ApiError } from '../../utils/httpError';
 import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serialization';
+import type { ClosureView } from './closure';
 import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation';
 
 /**
@@ -26,6 +27,9 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation'
  * SCRUM-123 (aditivo): `MatchVenueView.comuna` = `{ id, nombre }` de la comuna
  *   de la cancha, o `null` si la cancha no tiene comuna (previa a SCRUM-47).
  *   Se resuelve en el mismo include (`venue: { include: { comuna: true } }`).
+ * SCRUM-197 (aditivo): `MatchDetail.closure` = null | Closure (ver closure.ts);
+ *   `status` sigue siendo el mismo enum (un partido cerrado sigue 'confirmado')
+ *   y `canCancel` es false en un partido cerrado.
  */
 export interface MatchTeamView {
   id: string;
@@ -90,6 +94,8 @@ export interface MatchDetailView {
   owner: MatchOwnerView;
   viewer: MatchViewerView;
   cancellation: MatchCancellationView | null;
+  /** SCRUM-197: cierre relativo a quien consulta; null si no está confirmado o aún no termina. */
+  closure: ClosureView | null;
 }
 
 export interface MatchTeamRow {
@@ -135,6 +141,11 @@ export interface MatchRow {
   cancelledAt?: Date | null;
   cancelledById?: string | null;
   lateCancellation?: boolean;
+  /** SCRUM-197: cierre (opcional en filas de tests/legados). null = sin cerrar. */
+  closureStatus?: string | null;
+  resultHome?: number | null;
+  resultAway?: number | null;
+  closedAt?: Date | null;
   venue?: MatchVenueRow | null;
   teams?: MatchTeamRow[];
 }
@@ -215,13 +226,17 @@ const CANCELLABLE_BY: Record<CancelActor, readonly string[]> = {
  * `viewer.canCancel` y el servicio. Desde la hora de inicio (inclusive) no se
  * cancela (DECISIÓN del founder 2026-11-04); un `cancelado` da false (el
  * DELETE es idempotente, pero no hay nada que cancelar).
+ * SCRUM-197: un partido cerrado (con resultado) nunca se cancela.
  */
 export function canCancelMatch(
-  match: Pick<MatchRow, 'status' | 'startAt'>,
+  match: Pick<MatchRow, 'status' | 'startAt' | 'closureStatus'>,
   actor: CancelActor | null,
   now: Date,
 ): boolean {
   if (actor === null || isMatchResponseExpired(match.startAt, now)) {
+    return false;
+  }
+  if (match.closureStatus !== null && match.closureStatus !== undefined) {
     return false;
   }
   return CANCELLABLE_BY[actor].includes(match.status);
@@ -356,6 +371,7 @@ export function toMatchDetail(
   match: MatchRow,
   owner: MatchOwnerRow | null | undefined,
   viewer: MatchViewerView,
+  closure: ClosureView | null = null,
 ): MatchDetailView {
   if (!owner) {
     // Con FK matches → users un partido siempre tiene owner; defensivo.
@@ -375,5 +391,6 @@ export function toMatchDetail(
     owner: { id: owner.id, name: owner.nombre },
     viewer,
     cancellation: toMatchCancellationView(match),
+    closure,
   };
 }

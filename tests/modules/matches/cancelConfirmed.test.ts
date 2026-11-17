@@ -233,6 +233,7 @@ describe('DELETE /api/matches/:matchId — cancelar un confirmado (SCRUM-19)', (
       where: {
         id: matchId,
         status: 'confirmado',
+        closureStatus: null,
         startAt: { gt: NOW },
         ownerId: { not: actors.rivalCaptain.id },
         teams: { some: { side: 'rival', team: { members: { some: { userId: actors.rivalCaptain.id, role: 'capitan' } } } } },

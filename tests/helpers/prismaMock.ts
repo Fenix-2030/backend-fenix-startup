@@ -28,11 +28,39 @@ import { comunasCatalog } from './comunasCatalog';
  * clave LANZA) y el where de venue suma `id` (`{ in }`) y `comunaId`. El SQL
  * del listado con forTeamId (src/modules/venues/teamOrderQuery.ts) NO se
  * emula: los tests unitarios mockean ese módulo.
+ * SCRUM-197: `match` suma las columnas de cierre (closureStatus, resultHome,
+ * resultAway, closedAt; el where acepta `closureStatus` y `lte` en fechas) y
+ * existe `matchResultReport` (findMany por matchId, findUnique y upsert por la
+ * PK compuesta, con `select`). `$queryRaw` emula además el lock
+ * `matches FOR NO KEY UPDATE`. El SQL del cara a cara
+ * (src/modules/matches/headToHeadQuery.ts) NO se emula: se stubbea.
  * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
  * servicios validan todo ANTES de escribir; el rollback real se prueba en
  * tests/integration.
+ * SCRUM-195: `notification.create` guarda en memoria (ver `__storedNotifications()`)
+ * para que los flujos de partidos y del Muro, que notifican dentro de su
+ * transacción, sigan corriendo sin Postgres; el resto del delegate es
+ * spy-only. `teamMember.findFirst` soporta SOLO `{ teamId, role }` (capitán del
+ * equipo). El lock `posts … FOR NO KEY UPDATE` de la notificación agrupada
+ * devuelve `[]` (el mock no guarda publicaciones): la agrupación real se prueba
+ * en tests/integration/notifications.int.test.ts.
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
+export interface StoredNotification {
+  id: string;
+  userId: string;
+  type: string;
+  category: string;
+  actorId: string | null;
+  actorCount: number;
+  teamId: string | null;
+  matchId: string | null;
+  postId: string | null;
+  commentId: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
 export interface StoredUser {
   id: string;
   email: string;
@@ -98,6 +126,23 @@ export interface StoredMatch {
   cancelledAt: Date | null;
   cancelledById: string | null;
   lateCancellation: boolean;
+  /** SCRUM-197: cierre (null = sin cerrar). */
+  closureStatus: string | null;
+  resultHome: number | null;
+  resultAway: number | null;
+  closedAt: Date | null;
+}
+
+/** SCRUM-197: fila de match_result_reports. */
+export interface StoredResultReport {
+  matchId: string;
+  teamId: string;
+  reportedById: string | null;
+  notPlayed: boolean;
+  home: number | null;
+  away: number | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface StoredMatchTeam {
@@ -129,9 +174,11 @@ const teamMembersById = new Map<string, StoredTeamMember>();
 const venuesById = new Map<string, StoredVenue>();
 const matchesById = new Map<string, StoredMatch>();
 const matchTeamsById = new Map<string, StoredMatchTeam>();
+const resultReportsByKey = new Map<string, StoredResultReport>();
 const comunasById = new Map<string, StoredComuna>();
 const userComunasByKey = new Map<string, StoredUserComuna>();
 const teamComunasByKey = new Map<string, StoredTeamComuna>();
+const notifications: StoredNotification[] = [];
 let idCounter = 0;
 let teamCounter = 0;
 let memberCounter = 0;
@@ -329,6 +376,7 @@ interface MockClient {
       select?: object;
       orderBy?: object;
     }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]>;
+    findFirst(args: { where: { teamId: string; role: string }; select?: object }): Promise<StoredTeamMember | null>;
     update(args: {
       where: { teamId_userId: { teamId: string; userId: string } };
       data: { role?: string };
@@ -414,6 +462,19 @@ interface MockClient {
     create(args: { data: { matchId: string; teamId: string; side?: string | null } }): Promise<StoredMatchTeam>;
     deleteMany(args: { where: { matchId: string } }): Promise<{ count: number }>;
   };
+  matchResultReport: {
+    findMany(args: { where: { matchId: string }; select?: Record<string, boolean> }): Promise<Partial<StoredResultReport>[]>;
+    findUnique(args: {
+      where: { matchId_teamId: { matchId: string; teamId: string } };
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport> | null>;
+    upsert(args: {
+      where: { matchId_teamId: { matchId: string; teamId: string } };
+      create: ResultReportData & { matchId: string; teamId: string };
+      update: ResultReportData;
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport>>;
+  };
   comuna: {
     findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]>;
   };
@@ -438,10 +499,42 @@ interface MockClient {
   post: SpyOnlyDelegate;
   postComment: SpyOnlyDelegate;
   postCheer: SpyOnlyDelegate;
+  notification: Omit<SpyOnlyDelegate, 'create'> &
+    Record<'groupBy' | 'updateMany' | 'update', SpyOnlyMethod> & {
+      create(args: { data: Partial<StoredNotification> & Pick<StoredNotification, 'userId' | 'type' | 'category'> }): Promise<StoredNotification>;
+    };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
   $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
   $executeRawUnsafe(sql: string): Promise<number>;
+}
+
+/** SCRUM-197: datos de un reporte de resultado (create/update del upsert). */
+interface ResultReportData {
+  reportedById: string | null;
+  notPlayed: boolean;
+  home: number | null;
+  away: number | null;
+}
+
+function reportKey(matchId: string, teamId: string): string {
+  return `${matchId}\u0000${teamId}`;
+}
+
+/** Proyección `select` de un reporte (copia); campo desconocido → lanza. */
+function selectReportFields(report: StoredResultReport, select: Record<string, boolean> | undefined): Partial<StoredResultReport> {
+  if (!select) {
+    return { ...report };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [field, enabled] of Object.entries(select)) {
+    if (!enabled) continue;
+    if (!(field in report)) {
+      throw new Error(`prismaMock: select de matchResultReport no soportado: ${field}`);
+    }
+    out[field] = report[field as keyof StoredResultReport];
+  }
+  return out as Partial<StoredResultReport>;
 }
 
 /** Shape mínimo de `Prisma.sql` (`text` con placeholders $n + valores). */
@@ -579,13 +672,18 @@ function matchScalar(value: unknown, cond: unknown): boolean {
     if (keys.length === 1 && keys[0] === 'not') {
       return value !== (cond as { not: unknown }).not;
     }
-    if (keys.length === 1 && (keys[0] === 'gt' || keys[0] === 'gte' || keys[0] === 'lt') && value instanceof Date) {
+    if (
+      keys.length === 1 &&
+      (keys[0] === 'gt' || keys[0] === 'gte' || keys[0] === 'lt' || keys[0] === 'lte') &&
+      value instanceof Date
+    ) {
       const bound = (cond as Record<string, unknown>)[keys[0]];
       if (!(bound instanceof Date)) {
         throw new Error('prismaMock: gt/gte/lt solo soporta Date');
       }
       if (keys[0] === 'gt') return value.getTime() > bound.getTime();
       if (keys[0] === 'gte') return value.getTime() >= bound.getTime();
+      if (keys[0] === 'lte') return value.getTime() <= bound.getTime();
       return value.getTime() < bound.getTime();
     }
     throw new Error(`prismaMock: filtro escalar no soportado ${JSON.stringify(cond)}`);
@@ -659,7 +757,8 @@ function matchMatchWhere(match: StoredMatch, where: Record<string, unknown>): bo
       key === 'status' ||
       key === 'startAt' ||
       key === 'endAt' ||
-      key === 'venueId'
+      key === 'venueId' ||
+      key === 'closureStatus'
     ) {
       if (!matchScalar(match[key], cond)) return false;
       continue;
@@ -997,6 +1096,15 @@ const prisma: MockClient = {
         return out;
       });
     },
+    // SCRUM-195: capitán del equipo (notifyTeamCaptain). Otro where LANZA.
+    async findFirst(args: { where: { teamId: string; role: string }; select?: object }): Promise<StoredTeamMember | null> {
+      const keys = Object.keys(args.where).sort().join(',');
+      if (keys !== 'role,teamId') {
+        throw new Error(`prismaMock: teamMember.findFirst where no soportado: ${keys}`);
+      }
+      const member = [...teamMembersById.values()].find((m) => memberMatches(m, args.where));
+      return member ? { ...member } : null;
+    },
     async update(args: {
       where: { teamId_userId: { teamId: string; userId: string } };
       data: { role?: string };
@@ -1194,6 +1302,10 @@ const prisma: MockClient = {
         cancelledAt: null,
         cancelledById: null,
         lateCancellation: false,
+        closureStatus: null,
+        resultHome: null,
+        resultAway: null,
+        closedAt: null,
       };
       matchesById.set(match.id, match);
       return { ...match };
@@ -1293,6 +1405,51 @@ const prisma: MockClient = {
     },
   },
 
+  matchResultReport: {
+    async findMany(args: {
+      where: { matchId: string };
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport>[]> {
+      const unsupported = Object.keys(args.where ?? {}).filter((key) => key !== 'matchId');
+      if (unsupported.length > 0 || typeof args.where?.matchId !== 'string') {
+        throw new Error(`prismaMock: matchResultReport.findMany solo soporta where { matchId }`);
+      }
+      return [...resultReportsByKey.values()]
+        .filter((report) => report.matchId === args.where.matchId)
+        .map((report) => selectReportFields(report, args.select));
+    },
+    async findUnique(args: {
+      where: { matchId_teamId: { matchId: string; teamId: string } };
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport> | null> {
+      const { matchId, teamId } = args.where.matchId_teamId;
+      const report = resultReportsByKey.get(reportKey(matchId, teamId));
+      return report ? selectReportFields(report, args.select) : null;
+    },
+    async upsert(args: {
+      where: { matchId_teamId: { matchId: string; teamId: string } };
+      create: ResultReportData & { matchId: string; teamId: string };
+      update: ResultReportData;
+      select?: Record<string, boolean>;
+    }): Promise<Partial<StoredResultReport>> {
+      const { matchId, teamId } = args.where.matchId_teamId;
+      const key = reportKey(matchId, teamId);
+      const existing = resultReportsByKey.get(key);
+      if (existing) {
+        Object.assign(existing, args.update);
+        existing.updatedAt = FIXED_UPDATED_AT;
+        return selectReportFields(existing, args.select);
+      }
+      if (!matchTeamsById.has(key)) {
+        // FK compuesta a match_teams: el equipo debe ser uno de los del partido.
+        throw foreignKeyError('matchId_teamId');
+      }
+      const report: StoredResultReport = { ...args.create, createdAt: FIXED_CREATED_AT, updatedAt: FIXED_CREATED_AT };
+      resultReportsByKey.set(key, report);
+      return selectReportFields(report, args.select);
+    },
+  },
+
   comuna: {
     async findMany(args?: { where?: Record<string, unknown>; select?: object }): Promise<StoredComuna[]> {
       const where = args?.where ?? {};
@@ -1368,6 +1525,28 @@ const prisma: MockClient = {
   post: spyOnlyDelegate('post'),
   postComment: spyOnlyDelegate('postComment'),
   postCheer: spyOnlyDelegate('postCheer'),
+  notification: {
+    ...spyOnlyDelegate('notification'),
+    groupBy: spyOnlyMethod('notification.groupBy'),
+    updateMany: spyOnlyMethod('notification.updateMany'),
+    update: spyOnlyMethod('notification.update'),
+    async create(args): Promise<StoredNotification> {
+      const row: StoredNotification = {
+        actorId: null,
+        actorCount: 1,
+        teamId: null,
+        matchId: null,
+        postId: null,
+        commentId: null,
+        readAt: null,
+        createdAt: FIXED_CREATED_AT,
+        ...args.data,
+        id: `mock-notification-${notifications.length + 1}`,
+      };
+      notifications.push(row);
+      return { ...row };
+    },
+  },
 
   async $disconnect(): Promise<void> {},
 
@@ -1432,6 +1611,16 @@ function emulateRawLock(query: RawQuery): unknown[] {
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .map((m) => ({ id: m.id }));
   }
+  if (/FROM "posts" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    // SCRUM-195: el mock no guarda publicaciones → sin fila (no hay notificación agrupada).
+    rawLockLog.push('post:update');
+    return [];
+  }
+  if (/FROM "matches" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    rawLockLog.push('match:result');
+    const match = matchesById.get(query.values[0] as string);
+    return match ? [{ id: match.id, status: match.status, closureStatus: match.closureStatus }] : [];
+  }
   throw new Error(`prismaMock: $queryRaw no soportado: ${sql}`);
 }
 
@@ -1445,9 +1634,11 @@ export function __resetMockPrisma(): void {
   venuesById.clear();
   matchesById.clear();
   matchTeamsById.clear();
+  resultReportsByKey.clear();
   userComunasByKey.clear();
   teamComunasByKey.clear();
   inviteLinks.length = 0;
+  notifications.length = 0;
   loadComunasCatalog();
   idCounter = 0;
   teamCounter = 0;
@@ -1481,6 +1672,11 @@ export function __storedUsers(): StoredUser[] {
 
 export function __storedUserByEmail(email: string): StoredUser | undefined {
   return usersByEmail.get(email);
+}
+
+/** SCRUM-195: notificaciones creadas con `notification.create` (copias). */
+export function __storedNotifications(): StoredNotification[] {
+  return notifications.map((n) => ({ ...n }));
 }
 
 export function __storedTeams(): StoredTeam[] {
@@ -1636,6 +1832,10 @@ export function __seedMatch(overrides: {
   cancelledAt?: Date | null;
   cancelledById?: string | null;
   lateCancellation?: boolean;
+  closureStatus?: string | null;
+  resultHome?: number | null;
+  resultAway?: number | null;
+  closedAt?: Date | null;
 }): StoredMatch {
   matchCounter += 1;
   const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
@@ -1652,9 +1852,41 @@ export function __seedMatch(overrides: {
     cancelledAt: overrides.cancelledAt ?? null,
     cancelledById: overrides.cancelledById ?? null,
     lateCancellation: overrides.lateCancellation ?? false,
+    closureStatus: overrides.closureStatus ?? null,
+    resultHome: overrides.resultHome ?? null,
+    resultAway: overrides.resultAway ?? null,
+    closedAt: overrides.closedAt ?? null,
   };
   matchesById.set(match.id, match);
   return match;
+}
+
+/** SCRUM-197: siembra un reporte de resultado directo en el store (sin chequeo de FK). */
+export function __seedResultReport(input: {
+  matchId: string;
+  teamId: string;
+  reportedById?: string | null;
+  notPlayed?: boolean;
+  home?: number | null;
+  away?: number | null;
+}): StoredResultReport {
+  const report: StoredResultReport = {
+    matchId: input.matchId,
+    teamId: input.teamId,
+    reportedById: input.reportedById ?? null,
+    notPlayed: input.notPlayed ?? false,
+    home: input.home ?? null,
+    away: input.away ?? null,
+    createdAt: FIXED_CREATED_AT,
+    updatedAt: FIXED_CREATED_AT,
+  };
+  resultReportsByKey.set(reportKey(report.matchId, report.teamId), report);
+  return report;
+}
+
+/** SCRUM-197: filas VIVAS de match_result_reports. */
+export function __storedResultReports(): StoredResultReport[] {
+  return [...resultReportsByKey.values()];
 }
 
 /**
