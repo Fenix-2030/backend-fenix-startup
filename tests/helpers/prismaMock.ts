@@ -37,8 +37,30 @@ import { comunasCatalog } from './comunasCatalog';
  * OJO: `$transaction` NO hace rollback (corre `fn` sobre el store): los
  * servicios validan todo ANTES de escribir; el rollback real se prueba en
  * tests/integration.
+ * SCRUM-195: `notification.create` guarda en memoria (ver `__storedNotifications()`)
+ * para que los flujos de partidos y del Muro, que notifican dentro de su
+ * transacción, sigan corriendo sin Postgres; el resto del delegate es
+ * spy-only. `teamMember.findFirst` soporta SOLO `{ teamId, role }` (capitán del
+ * equipo). El lock `posts … FOR NO KEY UPDATE` de la notificación agrupada
+ * devuelve `[]` (el mock no guarda publicaciones): la agrupación real se prueba
+ * en tests/integration/notifications.int.test.ts.
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
+export interface StoredNotification {
+  id: string;
+  userId: string;
+  type: string;
+  category: string;
+  actorId: string | null;
+  actorCount: number;
+  teamId: string | null;
+  matchId: string | null;
+  postId: string | null;
+  commentId: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
 export interface StoredUser {
   id: string;
   email: string;
@@ -156,6 +178,7 @@ const resultReportsByKey = new Map<string, StoredResultReport>();
 const comunasById = new Map<string, StoredComuna>();
 const userComunasByKey = new Map<string, StoredUserComuna>();
 const teamComunasByKey = new Map<string, StoredTeamComuna>();
+const notifications: StoredNotification[] = [];
 let idCounter = 0;
 let teamCounter = 0;
 let memberCounter = 0;
@@ -266,6 +289,7 @@ interface MockClient {
       select?: object;
       orderBy?: object;
     }): Promise<(StoredTeamMember & { team?: StoredTeam; user?: StoredUser })[]>;
+    findFirst(args: { where: { teamId: string; role: string }; select?: object }): Promise<StoredTeamMember | null>;
     update(args: {
       where: { teamId_userId: { teamId: string; userId: string } };
       data: { role?: string };
@@ -387,6 +411,10 @@ interface MockClient {
   post: SpyOnlyDelegate;
   postComment: SpyOnlyDelegate;
   postCheer: SpyOnlyDelegate;
+  notification: Omit<SpyOnlyDelegate, 'create'> &
+    Record<'groupBy' | 'updateMany' | 'update', SpyOnlyMethod> & {
+      create(args: { data: Partial<StoredNotification> & Pick<StoredNotification, 'userId' | 'type' | 'category'> }): Promise<StoredNotification>;
+    };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
   $queryRaw<T = unknown>(query: RawQuery): Promise<T>;
@@ -980,6 +1008,15 @@ const prisma: MockClient = {
         return out;
       });
     },
+    // SCRUM-195: capitán del equipo (notifyTeamCaptain). Otro where LANZA.
+    async findFirst(args: { where: { teamId: string; role: string }; select?: object }): Promise<StoredTeamMember | null> {
+      const keys = Object.keys(args.where).sort().join(',');
+      if (keys !== 'role,teamId') {
+        throw new Error(`prismaMock: teamMember.findFirst where no soportado: ${keys}`);
+      }
+      const member = [...teamMembersById.values()].find((m) => memberMatches(m, args.where));
+      return member ? { ...member } : null;
+    },
     async update(args: {
       where: { teamId_userId: { teamId: string; userId: string } };
       data: { role?: string };
@@ -1398,6 +1435,28 @@ const prisma: MockClient = {
   post: spyOnlyDelegate('post'),
   postComment: spyOnlyDelegate('postComment'),
   postCheer: spyOnlyDelegate('postCheer'),
+  notification: {
+    ...spyOnlyDelegate('notification'),
+    groupBy: spyOnlyMethod('notification.groupBy'),
+    updateMany: spyOnlyMethod('notification.updateMany'),
+    update: spyOnlyMethod('notification.update'),
+    async create(args): Promise<StoredNotification> {
+      const row: StoredNotification = {
+        actorId: null,
+        actorCount: 1,
+        teamId: null,
+        matchId: null,
+        postId: null,
+        commentId: null,
+        readAt: null,
+        createdAt: FIXED_CREATED_AT,
+        ...args.data,
+        id: `mock-notification-${notifications.length + 1}`,
+      };
+      notifications.push(row);
+      return { ...row };
+    },
+  },
 
   async $disconnect(): Promise<void> {},
 
@@ -1457,6 +1516,11 @@ function emulateRawLock(query: RawQuery): unknown[] {
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .map((m) => ({ id: m.id }));
   }
+  if (/FROM "posts" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
+    // SCRUM-195: el mock no guarda publicaciones → sin fila (no hay notificación agrupada).
+    rawLockLog.push('post:update');
+    return [];
+  }
   if (/FROM "matches" WHERE "id" = \$1 FOR NO KEY UPDATE$/.test(sql)) {
     rawLockLog.push('match:result');
     const match = matchesById.get(query.values[0] as string);
@@ -1478,6 +1542,7 @@ export function __resetMockPrisma(): void {
   resultReportsByKey.clear();
   userComunasByKey.clear();
   teamComunasByKey.clear();
+  notifications.length = 0;
   loadComunasCatalog();
   idCounter = 0;
   teamCounter = 0;
@@ -1511,6 +1576,11 @@ export function __storedUsers(): StoredUser[] {
 
 export function __storedUserByEmail(email: string): StoredUser | undefined {
   return usersByEmail.get(email);
+}
+
+/** SCRUM-195: notificaciones creadas con `notification.create` (copias). */
+export function __storedNotifications(): StoredNotification[] {
+  return notifications.map((n) => ({ ...n }));
 }
 
 export function __storedTeams(): StoredTeam[] {

@@ -1,6 +1,9 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { TX_OPTIONS } from '../../config/transactions';
+import { setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import { notify, retractCheer } from '../notifications/emitter';
 import { containsOffensiveContent } from './profanity';
 import {
   canDeleteComment,
@@ -155,6 +158,22 @@ export class PostsService {
     return toPostView(created, userId);
   }
 
+  /**
+   * SCRUM-195 · GET /:postId — una publicación con la forma de un ítem del feed;
+   * 404 si no existe o no es visible para el usuario (misma regla que el feed).
+   */
+  async getOne(userId: string, postId: string): Promise<PostView> {
+    const audience = await this.audienceOf(userId);
+    const row = await prisma.post.findFirst({
+      where: { AND: [{ id: postId }, visibilityWhere(audience)] },
+      select: postViewSelect(userId),
+    });
+    if (!row) {
+      throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
+    }
+    return toPostView(row, userId);
+  }
+
   async remove(userId: string, postId: string): Promise<void> {
     const audience = await this.audienceOf(userId);
     const post = await prisma.post.findFirst({
@@ -194,11 +213,21 @@ export class PostsService {
     return post;
   }
 
-  /** PUT /:postId/cheer — idempotente: la PK (postId, userId) + skipDuplicates absorben repetidos y carreras. */
+  /**
+   * PUT /:postId/cheer — idempotente: la PK (postId, userId) + skipDuplicates absorben repetidos y carreras.
+   * SCRUM-195: si el "¡Vamos!" es NUEVO, la notificación agrupada del autor se actualiza en la misma
+   * transacción (un PUT repetido no vuelve a notificar).
+   */
   async cheer(userId: string, postId: string): Promise<CheerState> {
-    await this.visiblePost(userId, postId);
+    const post = await this.visiblePost(userId, postId);
     try {
-      await prisma.postCheer.createMany({ data: [{ postId, userId }], skipDuplicates: true });
+      await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
+        const { count } = await tx.postCheer.createMany({ data: [{ postId, userId }], skipDuplicates: true });
+        if (count > 0) {
+          await notify(tx, { userId: post.authorId, type: 'POST_CHEER', actorId: userId, postId });
+        }
+      }, TX_OPTIONS);
     } catch (err) {
       if (isForeignKeyViolation(err)) {
         throw new ApiError(404, POST_NOT_FOUND_MESSAGE);
@@ -208,10 +237,19 @@ export class PostsService {
     return { cheersCount: await prisma.postCheer.count({ where: { postId } }), cheeredByMe: true };
   }
 
-  /** DELETE /:postId/cheer — idempotente: borrar algo que no existe deja count 0 y responde igual. */
+  /**
+   * DELETE /:postId/cheer — idempotente: borrar algo que no existe deja count 0 y responde igual.
+   * SCRUM-195: si se borró un "¡Vamos!", la notificación agrupada del autor se recalcula en la misma transacción.
+   */
   async uncheer(userId: string, postId: string): Promise<CheerState> {
-    await this.visiblePost(userId, postId);
-    await prisma.postCheer.deleteMany({ where: { postId, userId } });
+    const post = await this.visiblePost(userId, postId);
+    await prisma.$transaction(async (tx) => {
+      await setLockTimeout(tx);
+      const { count } = await tx.postCheer.deleteMany({ where: { postId, userId } });
+      if (count > 0 && post.authorId !== userId) {
+        await retractCheer(tx, { userId: post.authorId, postId });
+      }
+    }, TX_OPTIONS);
     return { cheersCount: await prisma.postCheer.count({ where: { postId } }), cheeredByMe: false };
   }
 
@@ -236,10 +274,22 @@ export class PostsService {
     assertNotOffensive(input.body);
     const post = await this.visiblePost(userId, postId);
     try {
-      const row = await prisma.postComment.create({
-        data: { postId, authorId: userId, body: input.body },
-        select: commentViewSelect,
-      });
+      // SCRUM-195: el comentario y el aviso al autor de la publicación van en UNA transacción.
+      const row = await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
+        const created = await tx.postComment.create({
+          data: { postId, authorId: userId, body: input.body },
+          select: commentViewSelect,
+        });
+        await notify(tx, {
+          userId: post.authorId,
+          type: 'POST_COMMENT',
+          actorId: userId,
+          postId,
+          commentId: created.id,
+        });
+        return created;
+      }, TX_OPTIONS);
       return toCommentView(row, post.authorId, userId);
     } catch (err) {
       if (isForeignKeyViolation(err)) {
