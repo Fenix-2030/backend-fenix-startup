@@ -67,6 +67,8 @@ model TeamMember {
   /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
   inviteLinkId String?
   inviteLink   TeamInviteLink? @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
+  /// SCRUM-226: convocatorias de este miembro (CASCADE: al salir del equipo desaparecen).
+  callups      MatchCallup[]
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
@@ -175,6 +177,8 @@ model MatchTeam {
   team         Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
   /// SCRUM-197: reporte de resultado de este equipo para este partido (0..1).
   resultReport MatchResultReport?
+  /// SCRUM-226: convocatoria de este equipo para este partido.
+  callups      MatchCallup[]
 
   @@id([matchId, teamId])
   @@index([teamId])
@@ -380,4 +384,40 @@ model MatchResultReport {
   @@id([matchId, teamId])
   @@index([reportedById])
   @@map("match_result_reports")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-226 (épica SCRUM-218, match-path): convocatoria del partido.
+// Una fila por partido, equipo y jugador convocado (PK compuesta). Cada equipo
+// del partido tiene su propia convocatoria; nadie ve la del rival.
+// `role` = "titular" | "banca"; `response` = "voy" | "no_puedo" | NULL (sin
+// responder); `respondedAt` acompaña a `response`. Tokens wire sin enum de Prisma
+// (patrón del proyecto). Prisma no modela CHECK: la migración crea
+// "match_callups_role_check" y "match_callups_response_check" (el schema engine
+// los ignora, sin drift).
+// FKs (las dos CASCADE):
+//   (matchId, teamId) → match_teams: el equipo ES uno de los dos del partido.
+//   (teamId, userId)  → TeamMember: el convocado ES miembro actual del equipo, y
+//     al dejar de serlo su convocatoria se borra sola (no aparece ni cuenta, y no
+//     revive si vuelve a entrar).
+// SIN FK directa a "Team" (lección de SCRUM-192): un INSERT con FK a "Team" toma
+// FOR KEY SHARE sobre el equipo y puede formar deadlock con archivar o editar.
+// Orden de locks de quien escribe aquí: TeamMember → matches → match_callups
+// (ver src/utils/dbLocks.ts).
+model MatchCallup {
+  matchId     String
+  teamId      String
+  userId      String
+  role        String // "titular" | "banca" (CHECK en la base)
+  response    String? // "voy" | "no_puedo" | null = sin responder (CHECK en la base)
+  respondedAt DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  matchTeam   MatchTeam  @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  member      TeamMember @relation(fields: [teamId, userId], references: [teamId, userId], onDelete: Cascade)
+
+  @@id([matchId, teamId, userId])
+  // Índice de la FK a TeamMember: el CASCADE al quitar a un miembro no recorre la tabla.
+  @@index([teamId, userId])
+  @@map("match_callups")
 }

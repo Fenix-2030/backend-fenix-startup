@@ -4,6 +4,7 @@ import express from 'express';
 import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
+import { callupsRouter } from './modules/callups/routes';
 import { comunasRouter } from './modules/comunas/routes';
 import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
 import { matchesRouter } from './modules/matches/routes';
@@ -205,6 +206,10 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   // Wire-contract SCRUM-16: canchas, montado bajo /api como auth y teams.
   app.use('/api/venues', venuesRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // SCRUM-226 (CONTRATO de gestión deportiva §4): convocatoria del partido. Va ANTES de
+  // matchesRouter y solo atiende /:matchId/callup…
+  app.use('/api/matches', callupsRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Wire-contract SCRUM-17: partidos (match-path), montado bajo /api.
   app.use('/api/matches', matchesRouter({ jwtSecret: options.jwtSecret ?? '' }));

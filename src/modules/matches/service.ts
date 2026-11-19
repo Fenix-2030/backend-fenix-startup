@@ -4,6 +4,7 @@ import { TX_OPTIONS } from '../../config/transactions';
 import { clock } from '../../utils/clock';
 import { lockMatchForResult, lockMembershipShared, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
+import { notifyCallupsOnAccept } from '../callups/notifications';
 import { notify, notifyTeamCaptain } from '../notifications/emitter';
 import {
   buildClosureView,
@@ -548,6 +549,11 @@ export class MatchesService {
         matchId,
         teamId: rival.teamId,
       });
+      if (decision === 'accept') {
+        // SCRUM-226: las convocatorias armadas con el partido `propuesto` avisan recién ahora
+        // (MATCH_CALLUP a cada convocado). Solo lecturas sin lock y un INSERT: ningún lock nuevo.
+        await notifyCallupsOnAccept(tx, matchId, userId);
+      }
       return this.getDetail(userId, matchId, tx);
     }, TX_OPTIONS);
     if (detail) {

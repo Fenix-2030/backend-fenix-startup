@@ -59,3 +59,30 @@ códigos de error van en `errors[0].code`.
 - Ninguna de las cinco rutas se cachea (`Cache-Control: no-store`).
 - El token (256 bits) se guarda en claro en `team_invite_links` porque el capitán debe poder recuperar
   el enlace vigente; trátalo como dato sensible en respaldos y consultas.
+
+## Convocatoria del partido (SCRUM-226)
+
+Contrato de gestión deportiva §4. Cada equipo de un partido tiene su convocatoria; nadie ve la del
+rival. Respuestas con el envelope de siempre; los códigos de error van en `errors[0].code`.
+
+| Ruta | Quién | Notas |
+|---|---|---|
+| `GET /api/matches/:matchId/callup` | miembro de uno de los dos equipos | `Callup` de su equipo (sin convocatoria: `players: []`); `notConvened` solo para el capitán |
+| `PUT /api/matches/:matchId/callup` | capitán actual | `{ players: [{ userId, role }] }` reemplaza la lista (máx. 30, sin repetidos); conserva las respuestas |
+| `POST /api/matches/:matchId/callup/response` | jugador convocado | `{ response: "voy" \| "no_puedo" }`; idempotente y se puede cambiar |
+
+- Errores: `400 TEAM_REQUIRED` (integras los dos equipos y no enviaste `teamId`: query en GET, cuerpo en
+  PUT y POST), `403` sin código (no eres capitán), `403 NOT_CONVENED`, `409 CALLUP_CLOSED` (el partido
+  no está `propuesto` ni `confirmado`, o ya empezó; el GET responde igual con `closed: true`),
+  `422 NOT_A_MEMBER`. Quien no integra ninguno de los dos equipos, o pide la del rival, recibe el
+  mismo `404` que un partido inexistente.
+- `players` sale ordenado: titulares, después banca; dentro de cada grupo por nombre.
+- Quien deja el equipo pierde su convocatoria (FK con `ON DELETE CASCADE` hacia `TeamMember`): no
+  aparece, no cuenta y no revive si vuelve a entrar.
+- Notificaciones (categoría `partidos`, `team: null`): `MATCH_CALLUP` a cada recién convocado si el
+  partido está `confirmado`; si la convocatoria se armó con el partido `propuesto`, a todos los
+  convocados cuando el rival acepta. `MATCH_CALLUP_DECLINED` al capitán cuando alguien pasa a
+  "no_puedo". Nunca al propio actor.
+- Rate limit por usuario: 30 escrituras y 120 lecturas por minuto.
+- Locks (ver `src/utils/dbLocks.ts`): membresía → fila del partido (`FOR SHARE`) → `match_callups`.
+  No se toman locks de `Team` ni hay FKs a `Team`.

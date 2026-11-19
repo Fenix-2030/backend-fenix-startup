@@ -28,7 +28,10 @@ export type NotificationType =
   | 'RESULT_DISPUTED'
   | 'POST_COMMENT'
   | 'POST_CHEER'
-  | 'TEAM_MEMBER_JOINED';
+  | 'TEAM_MEMBER_JOINED'
+  // SCRUM-226 (convocatoria del partido): aditivos; la tabla no restringe `type`.
+  | 'MATCH_CALLUP'
+  | 'MATCH_CALLUP_DECLINED';
 
 export type NotificationCategory = 'partidos' | 'muro' | 'equipo';
 
@@ -45,6 +48,8 @@ export const NOTIFICATION_CATEGORY_BY_TYPE: Record<NotificationType, Notificatio
   POST_COMMENT: 'muro',
   POST_CHEER: 'muro',
   TEAM_MEMBER_JOINED: 'equipo',
+  MATCH_CALLUP: 'partidos',
+  MATCH_CALLUP_DECLINED: 'partidos',
 };
 
 export const NOTIFICATION_TYPES = Object.keys(NOTIFICATION_CATEGORY_BY_TYPE) as NotificationType[];
@@ -85,20 +90,54 @@ export async function notify(tx: NotifyTx, input: NotifyInput): Promise<{ id: st
     }
     return syncCheerGroup(tx, { userId: input.userId, postId: input.postId, cheeredBy: actorId });
   }
-  const created = await tx.notification.create({
-    data: {
-      userId: input.userId,
-      type: input.type,
-      category: NOTIFICATION_CATEGORY_BY_TYPE[input.type],
-      actorId,
-      teamId: input.teamId ?? null,
-      matchId: input.matchId ?? null,
-      postId: input.postId ?? null,
-      commentId: input.commentId ?? null,
-    },
-    select: { id: true },
-  });
+  const created = await tx.notification.create({ data: toRowData(input, actorId), select: { id: true } });
   return { id: created.id };
+}
+
+/** Columnas de una notificación simple (no agrupada), con la categoría derivada del tipo. */
+function toRowData(input: NotifyInput, actorId: string | null): Prisma.NotificationCreateManyInput {
+  return {
+    userId: input.userId,
+    type: input.type,
+    category: NOTIFICATION_CATEGORY_BY_TYPE[input.type],
+    actorId,
+    teamId: input.teamId ?? null,
+    matchId: input.matchId ?? null,
+    postId: input.postId ?? null,
+    commentId: input.commentId ?? null,
+  };
+}
+
+/**
+ * SCRUM-226: el MISMO evento para varios destinatarios (p. ej. MATCH_CALLUP a
+ * cada convocado) en UN solo INSERT, dentro de `tx`. Mismas reglas que
+ * `notify`: tipo soportado, categoría derivada y nunca al propio actor (esas
+ * entradas se omiten). Un aviso repetido en la lista (mismo destinatario, tipo
+ * y entidades) se crea una sola vez.
+ * POST_CHEER es agrupada y no se admite aquí. Devuelve cuántas filas creó.
+ */
+export async function notifyMany(tx: NotifyTx, inputs: NotifyInput[]): Promise<number> {
+  const data: Prisma.NotificationCreateManyInput[] = [];
+  const seen = new Set<string>();
+  for (const input of inputs) {
+    if (!NOTIFICATION_TYPES.includes(input.type) || input.type === 'POST_CHEER') {
+      throw new Error(`notifyMany: tipo de notificación no soportado: ${String(input.type)}`);
+    }
+    const actorId = input.actorId ?? null;
+    const row = toRowData(input, actorId);
+    // Mismo destinatario, mismo tipo y mismas entidades = el mismo aviso repetido.
+    const key = [row.userId, row.type, row.teamId, row.matchId, row.postId, row.commentId].join('\u0000');
+    if ((actorId !== null && actorId === input.userId) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    data.push(row);
+  }
+  if (data.length === 0) {
+    return 0;
+  }
+  const { count } = await tx.notification.createMany({ data });
+  return count;
 }
 
 /**

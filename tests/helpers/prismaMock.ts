@@ -44,6 +44,13 @@ import { comunasCatalog } from './comunasCatalog';
  * equipo). El lock `posts … FOR NO KEY UPDATE` de la notificación agrupada
  * devuelve `[]` (el mock no guarda publicaciones): la agrupación real se prueba
  * en tests/integration/notifications.int.test.ts.
+ * SCRUM-226: `matchCallup` en memoria (PK compuesta → P2002; FKs a match_teams y
+ * a TeamMember → P2003; borrar una membresía borra sus convocatorias, como el
+ * CASCADE real). Su `where` soporta SOLO lo que usa el servicio (matchId, teamId,
+ * userId con igualdad o `{ in }`, y el `OR` de "la respuesta cambia"); otra clave
+ * LANZA. `notification.createMany` guarda en memoria como `create`.
+ * `teamMember.findMany` acepta `userId: { in }`. `$queryRaw` emula además el lock
+ * `matches FOR SHARE` (`match:share` en `__rawLockLog()`).
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
 export interface StoredNotification {
@@ -145,6 +152,18 @@ export interface StoredResultReport {
   updatedAt: Date;
 }
 
+/** SCRUM-226: fila de match_callups. */
+export interface StoredCallup {
+  matchId: string;
+  teamId: string;
+  userId: string;
+  role: string;
+  response: string | null;
+  respondedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface StoredMatchTeam {
   matchId: string;
   teamId: string;
@@ -175,6 +194,7 @@ const venuesById = new Map<string, StoredVenue>();
 const matchesById = new Map<string, StoredMatch>();
 const matchTeamsById = new Map<string, StoredMatchTeam>();
 const resultReportsByKey = new Map<string, StoredResultReport>();
+const callups: StoredCallup[] = [];
 const comunasById = new Map<string, StoredComuna>();
 const userComunasByKey = new Map<string, StoredUserComuna>();
 const teamComunasByKey = new Map<string, StoredTeamComuna>();
@@ -312,6 +332,135 @@ function insertInviteLink(data: Omit<StoredInviteLink, 'id' | 'revokedAt'> & { r
   return row;
 }
 
+/**
+ * SCRUM-226: convocatorias en memoria. `where` = matchId / teamId / userId
+ * (igualdad o `{ in }`) y, solo en updateMany, el `OR` de "la respuesta cambia"
+ * (`[{ response: null }, { response: { not: x } }]`). Otra clave LANZA.
+ */
+interface CallupWhere {
+  matchId?: string;
+  teamId?: string;
+  userId?: string | { in: string[] };
+  OR?: [{ response: null }, { response: { not: string } }];
+}
+
+const CALLUP_WHERE_KEYS = new Set(['matchId', 'teamId', 'userId', 'OR']);
+
+function callupMatches(row: StoredCallup, where: CallupWhere): boolean {
+  const unsupported = Object.keys(where).find((key) => !CALLUP_WHERE_KEYS.has(key));
+  if (unsupported) {
+    throw new Error(`prismaMock: matchCallup where no soportado: ${unsupported}`);
+  }
+  if (where.OR !== undefined) {
+    const [isNull, changed] = where.OR;
+    if (where.OR.length !== 2 || isNull?.response !== null || typeof changed?.response?.not !== 'string') {
+      throw new Error('prismaMock: matchCallup OR no soportado');
+    }
+    if (row.response !== null && row.response === changed.response.not) {
+      return false;
+    }
+  }
+  return (
+    (where.matchId === undefined || row.matchId === where.matchId) &&
+    (where.teamId === undefined || row.teamId === where.teamId) &&
+    (where.userId === undefined || matchScalar(row.userId, where.userId))
+  );
+}
+
+function selectCallupFields(row: StoredCallup, select: Record<string, boolean> | undefined): Partial<StoredCallup> {
+  if (!select) {
+    return { ...row };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [field, enabled] of Object.entries(select)) {
+    if (!enabled) continue;
+    if (!(field in row)) {
+      throw new Error(`prismaMock: matchCallup select no soportado: ${field}`);
+    }
+    out[field] = (row as unknown as Record<string, unknown>)[field];
+  }
+  return out as Partial<StoredCallup>;
+}
+
+function insertCallup(data: Pick<StoredCallup, 'matchId' | 'teamId' | 'userId' | 'role'> & Partial<StoredCallup>): StoredCallup {
+  if (callups.some((row) => row.matchId === data.matchId && row.teamId === data.teamId && row.userId === data.userId)) {
+    throw uniqueConstraintError('matchId_teamId_userId');
+  }
+  if (!matchTeamsById.has(`${data.matchId}\u0000${data.teamId}`)) {
+    throw foreignKeyError('match_callups_matchId_teamId_fkey');
+  }
+  if (!findMember(data.teamId, data.userId)) {
+    throw foreignKeyError('match_callups_teamId_userId_fkey');
+  }
+  const row: StoredCallup = {
+    response: null,
+    respondedAt: null,
+    createdAt: FIXED_CREATED_AT,
+    updatedAt: FIXED_CREATED_AT,
+    ...data,
+  };
+  callups.push(row);
+  return row;
+}
+
+/** Emula el ON DELETE CASCADE de match_callups → TeamMember. */
+function cascadeMemberDelete(member: StoredTeamMember): void {
+  for (let i = callups.length - 1; i >= 0; i -= 1) {
+    if (callups[i].teamId === member.teamId && callups[i].userId === member.userId) {
+      callups.splice(i, 1);
+    }
+  }
+}
+
+const matchCallupDelegate = {
+  async findMany(args: {
+    where: CallupWhere;
+    select?: Record<string, boolean>;
+    orderBy?: Record<string, 'asc' | 'desc'>[];
+  }): Promise<Partial<StoredCallup>[]> {
+    const rows = callups.filter((row) => callupMatches(row, args.where));
+    for (const order of [...(args.orderBy ?? [])].reverse()) {
+      const [[field, direction]] = Object.entries(order);
+      const sign = direction === 'desc' ? -1 : 1;
+      rows.sort((a, b) => {
+        const left = (a as unknown as Record<string, string>)[field];
+        const right = (b as unknown as Record<string, string>)[field];
+        return left === right ? 0 : left < right ? -sign : sign;
+      });
+    }
+    return rows.map((row) => selectCallupFields(row, args.select));
+  },
+  async findUnique(args: {
+    where: { matchId_teamId_userId: { matchId: string; teamId: string; userId: string } };
+    select?: Record<string, boolean>;
+  }): Promise<Partial<StoredCallup> | null> {
+    const row = callups.find((candidate) => callupMatches(candidate, args.where.matchId_teamId_userId));
+    return row ? selectCallupFields(row, args.select) : null;
+  },
+  async createMany(args: {
+    data: (Pick<StoredCallup, 'matchId' | 'teamId' | 'userId' | 'role'> & Partial<StoredCallup>)[];
+  }): Promise<{ count: number }> {
+    args.data.forEach((data) => insertCallup(data));
+    return { count: args.data.length };
+  },
+  async updateMany(args: { where: CallupWhere; data: Partial<StoredCallup> }): Promise<{ count: number }> {
+    // Síncrono dentro de la llamada: emula la atomicidad del UPDATE … WHERE.
+    const rows = callups.filter((row) => callupMatches(row, args.where));
+    rows.forEach((row) => Object.assign(row, args.data, { updatedAt: FIXED_UPDATED_AT }));
+    return { count: rows.length };
+  },
+  async deleteMany(args: { where: CallupWhere }): Promise<{ count: number }> {
+    let count = 0;
+    for (let i = callups.length - 1; i >= 0; i -= 1) {
+      if (callupMatches(callups[i], args.where)) {
+        callups.splice(i, 1);
+        count += 1;
+      }
+    }
+    return { count };
+  },
+};
+
 const teamInviteLinkDelegate = {
   async findFirst(args: { where: InviteLinkWhere }): Promise<StoredInviteLink | null> {
     return inviteLinks.find((row) => inviteLinkMatches(row, args.where)) ?? null;
@@ -371,7 +520,7 @@ interface MockClient {
       where: { teamId_userId: { teamId: string; userId: string } };
     }): Promise<StoredTeamMember | null>;
     findMany(args: {
-      where?: { teamId?: string | { in: string[] }; userId?: string };
+      where?: { teamId?: string | { in: string[] }; userId?: string | { in: string[] } };
       include?: { team?: boolean | object; user?: boolean | object };
       select?: object;
       orderBy?: object;
@@ -500,12 +649,16 @@ interface MockClient {
     deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
   };
   teamInviteLink: typeof teamInviteLinkDelegate;
+  matchCallup: typeof matchCallupDelegate;
   post: SpyOnlyDelegate;
   postComment: SpyOnlyDelegate;
   postCheer: SpyOnlyDelegate;
-  notification: Omit<SpyOnlyDelegate, 'create'> &
+  notification: Omit<SpyOnlyDelegate, 'create' | 'createMany'> &
     Record<'groupBy' | 'updateMany' | 'update', SpyOnlyMethod> & {
       create(args: { data: Partial<StoredNotification> & Pick<StoredNotification, 'userId' | 'type' | 'category'> }): Promise<StoredNotification>;
+      createMany(args: {
+        data: (Partial<StoredNotification> & Pick<StoredNotification, 'userId' | 'type' | 'category'>)[];
+      }): Promise<{ count: number }>;
     };
   $disconnect(): Promise<void>;
   $transaction<T>(fn: (tx: MockClient) => Promise<T>, options?: object): Promise<T>;
@@ -948,6 +1101,25 @@ function loadComunasCatalog(): void {
 }
 loadComunasCatalog();
 
+function storeNotification(
+  data: Partial<StoredNotification> & Pick<StoredNotification, 'userId' | 'type' | 'category'>,
+): StoredNotification {
+  const row: StoredNotification = {
+    actorId: null,
+    actorCount: 1,
+    teamId: null,
+    matchId: null,
+    postId: null,
+    commentId: null,
+    readAt: null,
+    createdAt: FIXED_CREATED_AT,
+    ...data,
+    id: `mock-notification-${notifications.length + 1}`,
+  };
+  notifications.push(row);
+  return row;
+}
+
 const prisma: MockClient = {
   user: {
     async create(args: {
@@ -1067,7 +1239,7 @@ const prisma: MockClient = {
       return member ? { ...member } : null;
     },
     async findMany(args: {
-      where?: { teamId?: string | { in: string[] }; userId?: string };
+      where?: { teamId?: string | { in: string[] }; userId?: string | { in: string[] } };
       include?: { team?: boolean | object; user?: boolean | object };
       select?: object;
       orderBy?: object;
@@ -1079,7 +1251,8 @@ const prisma: MockClient = {
         members = members.filter((m) => matchScalar(m.teamId, teamCond));
       }
       if (where.userId !== undefined) {
-        members = members.filter((m) => m.userId === where.userId);
+        const userCond = where.userId;
+        members = members.filter((m) => matchScalar(m.userId, userCond));
       }
       return members.map((member) => {
         const out: StoredTeamMember & { team?: StoredTeam; user?: StoredUser } = {
@@ -1147,6 +1320,7 @@ const prisma: MockClient = {
         throw recordNotFoundError();
       }
       teamMembersById.delete(member.id);
+      cascadeMemberDelete(member);
       return { ...member };
     },
     async deleteMany(args: {
@@ -1156,6 +1330,7 @@ const prisma: MockClient = {
       for (const member of [...teamMembersById.values()]) {
         if (memberMatches(member, args.where)) {
           teamMembersById.delete(member.id);
+          cascadeMemberDelete(member);
           count += 1;
         }
       }
@@ -1542,6 +1717,7 @@ const prisma: MockClient = {
 
   teamInviteLink: teamInviteLinkDelegate,
 
+  matchCallup: matchCallupDelegate,
   post: spyOnlyDelegate('post'),
   postComment: spyOnlyDelegate('postComment'),
   postCheer: spyOnlyDelegate('postCheer'),
@@ -1551,20 +1727,12 @@ const prisma: MockClient = {
     updateMany: spyOnlyMethod('notification.updateMany'),
     update: spyOnlyMethod('notification.update'),
     async create(args): Promise<StoredNotification> {
-      const row: StoredNotification = {
-        actorId: null,
-        actorCount: 1,
-        teamId: null,
-        matchId: null,
-        postId: null,
-        commentId: null,
-        readAt: null,
-        createdAt: FIXED_CREATED_AT,
-        ...args.data,
-        id: `mock-notification-${notifications.length + 1}`,
-      };
-      notifications.push(row);
-      return { ...row };
+      return { ...storeNotification(args.data) };
+    },
+    // SCRUM-226: el mismo evento para varios destinatarios (notifyMany).
+    async createMany(args): Promise<{ count: number }> {
+      args.data.forEach((data) => storeNotification(data));
+      return { count: args.data.length };
     },
   },
 
@@ -1641,6 +1809,12 @@ function emulateRawLock(query: RawQuery): unknown[] {
     const match = matchesById.get(query.values[0] as string);
     return match ? [{ id: match.id, status: match.status, closureStatus: match.closureStatus }] : [];
   }
+  if (/FROM "matches" WHERE "id" = \$1 FOR SHARE$/.test(sql)) {
+    // SCRUM-226: lock compartido del partido (guardar / responder la convocatoria).
+    rawLockLog.push('match:share');
+    const match = matchesById.get(query.values[0] as string);
+    return match ? [{ id: match.id, status: match.status, closureStatus: match.closureStatus }] : [];
+  }
   throw new Error(`prismaMock: $queryRaw no soportado: ${sql}`);
 }
 
@@ -1658,6 +1832,7 @@ export function __resetMockPrisma(): void {
   userComunasByKey.clear();
   teamComunasByKey.clear();
   inviteLinks.length = 0;
+  callups.length = 0;
   notifications.length = 0;
   loadComunasCatalog();
   idCounter = 0;
@@ -1932,4 +2107,16 @@ export function __seedInviteLink(
 
 export function __storedInviteLinks(): StoredInviteLink[] {
   return inviteLinks;
+}
+
+/** SCRUM-226: siembra una fila de convocatoria (con los chequeos de PK y FK del store). */
+export function __seedCallup(
+  data: Pick<StoredCallup, 'matchId' | 'teamId' | 'userId' | 'role'> & Partial<StoredCallup>,
+): StoredCallup {
+  return insertCallup(data);
+}
+
+/** SCRUM-226: filas VIVAS de match_callups. */
+export function __storedCallups(): StoredCallup[] {
+  return callups;
 }

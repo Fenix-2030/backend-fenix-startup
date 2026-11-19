@@ -33,6 +33,15 @@ import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
  * `FOR NO KEY UPDATE` (otra aceptación, crear/rotar enlace).
  * SCRUM-197: cargar un resultado respeta ese orden (membresía del capitán →
  * fila del partido) y no toma locks de Team.
+ * SCRUM-226 (convocatoria): guardar y responder respetan ese orden y lo extienden:
+ *   2. TeamMember (capitanía del que convoca / membresía del que responde)
+ *   3. matches (`lockMatchShared`: FOR SHARE de la fila del partido)
+ *   5. filas de match_callups
+ * No toman locks de Team ni insertan filas con FK a "Team": las FKs de
+ * match_callups van a match_teams y a TeamMember, y sus avisos llevan
+ * `teamId: null` (lección de SCRUM-192). Quitar a un miembro borra por CASCADE
+ * sus filas de match_callups ANTES de anular el enlace (paso 4); ninguna otra
+ * transacción toma a la vez match_callups y team_invite_links, así que no hay ciclo.
  *
  * Todas estas funciones deben llamarse con el `tx` de una interactive
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.
@@ -155,6 +164,50 @@ export async function lockMatchForResult(tx: Tx, matchId: string): Promise<Locke
 export async function lockUserForUpdate(tx: Tx, userId: string): Promise<{ id: string } | null> {
   const rows = await tx.$queryRaw<{ id: string }[]>(
     Prisma.sql`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR NO KEY UPDATE`,
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Bloquea (hasta el fin de la transacción) mi fila de membresía si sigo siendo
+ * capitán del equipo: UPDATE no-op `role='capitan' → 'capitan'`, el mismo
+ * patrón de matches/service.ts y teams/service.ts (allí duplicado a propósito;
+ * SCRUM-226 lo comparte entre convocatoria y asistencia). `false` = ya no soy
+ * capitán (una degradación ya commiteada da count 0; una concurrente espera).
+ * `role` no integra ningún índice único completo, así que el lock de fila es
+ * FOR NO KEY UPDATE: no choca con el FOR KEY SHARE de las FKs hacia TeamMember.
+ */
+export async function lockCaptainMembership(tx: Tx, teamId: string, userId: string): Promise<boolean> {
+  const { count } = await tx.teamMember.updateMany({
+    where: { teamId, userId, role: 'capitan' },
+    data: { role: 'capitan' },
+  });
+  return count === 1;
+}
+
+export interface LockedMatchStatusRow {
+  id: string;
+  status: string;
+  closureStatus: string | null;
+}
+
+/**
+ * SCRUM-226: lock COMPARTIDO (FOR SHARE) de la fila del partido, con su estado
+ * y su cierre VIGENTES; `null` si no existe. Lo toman guardar la convocatoria y
+ * responderla.
+ * - Choca con todo UPDATE del partido (aceptar, rechazar, cancelar: FOR NO KEY
+ *   UPDATE) y con el FOR UPDATE de archivar un equipo: la ventana de la
+ *   convocatoria ("propuesto o confirmado") se juzga contra el estado
+ *   commiteado, y quien acepta ve la convocatoria completa o ninguna (los
+ *   avisos MATCH_CALLUP salen exactamente una vez).
+ * - NO choca con otro FOR SHARE: las convocatorias de los dos equipos y las
+ *   respuestas de los jugadores no se frenan entre sí.
+ * No se lee `startAt`: es inmutable (no hay edición de partidos), vale el leído
+ * antes del lock.
+ */
+export async function lockMatchShared(tx: Tx, matchId: string): Promise<LockedMatchStatusRow | null> {
+  const rows = await tx.$queryRaw<LockedMatchStatusRow[]>(
+    Prisma.sql`SELECT "id", "status", "closureStatus" FROM "matches" WHERE "id" = ${matchId} FOR SHARE`,
   );
   return rows[0] ?? null;
 }
