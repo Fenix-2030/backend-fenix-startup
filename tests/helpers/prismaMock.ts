@@ -51,6 +51,9 @@ import { comunasCatalog } from './comunasCatalog';
  * LANZA. `notification.createMany` guarda en memoria como `create`.
  * `teamMember.findMany` acepta `userId: { in }`. `$queryRaw` emula además el lock
  * `matches FOR SHARE` (`match:share` en `__rawLockLog()`).
+ * SCRUM-228: `matchAttendance` en memoria, con las mismas reglas que `matchCallup`
+ * (PK compuesta → P2002; FKs → P2003; CASCADE al borrar la membresía) y un
+ * `where` de matchId / teamId / userId (igualdad o `{ in }`); otra clave LANZA.
  * La integración real contra Postgres vive en tests/integration (*.int.test.ts).
  */
 export interface StoredNotification {
@@ -164,6 +167,16 @@ export interface StoredCallup {
   updatedAt: Date;
 }
 
+/** SCRUM-228: fila de match_attendance. */
+export interface StoredAttendance {
+  matchId: string;
+  teamId: string;
+  userId: string;
+  attended: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface StoredMatchTeam {
   matchId: string;
   teamId: string;
@@ -195,6 +208,7 @@ const matchesById = new Map<string, StoredMatch>();
 const matchTeamsById = new Map<string, StoredMatchTeam>();
 const resultReportsByKey = new Map<string, StoredResultReport>();
 const callups: StoredCallup[] = [];
+const attendance: StoredAttendance[] = [];
 const comunasById = new Map<string, StoredComuna>();
 const userComunasByKey = new Map<string, StoredUserComuna>();
 const teamComunasByKey = new Map<string, StoredTeamComuna>();
@@ -403,14 +417,85 @@ function insertCallup(data: Pick<StoredCallup, 'matchId' | 'teamId' | 'userId' |
   return row;
 }
 
-/** Emula el ON DELETE CASCADE de match_callups → TeamMember. */
+/** Emula el ON DELETE CASCADE de match_callups y match_attendance → TeamMember. */
 function cascadeMemberDelete(member: StoredTeamMember): void {
-  for (let i = callups.length - 1; i >= 0; i -= 1) {
-    if (callups[i].teamId === member.teamId && callups[i].userId === member.userId) {
-      callups.splice(i, 1);
+  for (const rows of [callups, attendance]) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i].teamId === member.teamId && rows[i].userId === member.userId) {
+        rows.splice(i, 1);
+      }
     }
   }
 }
+
+/** SCRUM-228: `where` de matchAttendance (igualdad o `{ in }` en userId). Otra clave LANZA. */
+interface AttendanceWhere {
+  matchId?: string;
+  teamId?: string;
+  userId?: string | { in: string[] };
+}
+
+const ATTENDANCE_WHERE_KEYS = new Set(['matchId', 'teamId', 'userId']);
+
+function attendanceMatches(row: StoredAttendance, where: AttendanceWhere): boolean {
+  const unsupported = Object.keys(where).find((key) => !ATTENDANCE_WHERE_KEYS.has(key));
+  if (unsupported) {
+    throw new Error(`prismaMock: matchAttendance where no soportado: ${unsupported}`);
+  }
+  return (
+    (where.matchId === undefined || row.matchId === where.matchId) &&
+    (where.teamId === undefined || row.teamId === where.teamId) &&
+    (where.userId === undefined || matchScalar(row.userId, where.userId))
+  );
+}
+
+function insertAttendance(
+  data: Pick<StoredAttendance, 'matchId' | 'teamId' | 'userId' | 'attended'> & Partial<StoredAttendance>,
+): StoredAttendance {
+  if (attendance.some((row) => row.matchId === data.matchId && row.teamId === data.teamId && row.userId === data.userId)) {
+    throw uniqueConstraintError('matchId_teamId_userId');
+  }
+  if (!matchTeamsById.has(`${data.matchId}\u0000${data.teamId}`)) {
+    throw foreignKeyError('match_attendance_matchId_teamId_fkey');
+  }
+  if (!findMember(data.teamId, data.userId)) {
+    throw foreignKeyError('match_attendance_teamId_userId_fkey');
+  }
+  const row: StoredAttendance = { createdAt: FIXED_CREATED_AT, updatedAt: FIXED_CREATED_AT, ...data };
+  attendance.push(row);
+  return row;
+}
+
+const matchAttendanceDelegate = {
+  async findMany(args: { where: AttendanceWhere; select?: Record<string, boolean> }): Promise<StoredAttendance[]> {
+    const unsupported = Object.keys(args.select ?? {}).find((field) => !['userId', 'attended'].includes(field));
+    if (unsupported) {
+      throw new Error(`prismaMock: matchAttendance select no soportado: ${unsupported}`);
+    }
+    return attendance.filter((row) => attendanceMatches(row, args.where)).map((row) => ({ ...row }));
+  },
+  async createMany(args: {
+    data: (Pick<StoredAttendance, 'matchId' | 'teamId' | 'userId' | 'attended'> & Partial<StoredAttendance>)[];
+  }): Promise<{ count: number }> {
+    args.data.forEach((data) => insertAttendance(data));
+    return { count: args.data.length };
+  },
+  async updateMany(args: { where: AttendanceWhere; data: Partial<StoredAttendance> }): Promise<{ count: number }> {
+    const rows = attendance.filter((row) => attendanceMatches(row, args.where));
+    rows.forEach((row) => Object.assign(row, args.data, { updatedAt: FIXED_UPDATED_AT }));
+    return { count: rows.length };
+  },
+  async deleteMany(args: { where: AttendanceWhere }): Promise<{ count: number }> {
+    let count = 0;
+    for (let i = attendance.length - 1; i >= 0; i -= 1) {
+      if (attendanceMatches(attendance[i], args.where)) {
+        attendance.splice(i, 1);
+        count += 1;
+      }
+    }
+    return { count };
+  },
+};
 
 const matchCallupDelegate = {
   async findMany(args: {
@@ -650,6 +735,7 @@ interface MockClient {
   };
   teamInviteLink: typeof teamInviteLinkDelegate;
   matchCallup: typeof matchCallupDelegate;
+  matchAttendance: typeof matchAttendanceDelegate;
   post: SpyOnlyDelegate;
   postComment: SpyOnlyDelegate;
   postCheer: SpyOnlyDelegate;
@@ -1718,6 +1804,7 @@ const prisma: MockClient = {
   teamInviteLink: teamInviteLinkDelegate,
 
   matchCallup: matchCallupDelegate,
+  matchAttendance: matchAttendanceDelegate,
   post: spyOnlyDelegate('post'),
   postComment: spyOnlyDelegate('postComment'),
   postCheer: spyOnlyDelegate('postCheer'),
@@ -1833,6 +1920,7 @@ export function __resetMockPrisma(): void {
   teamComunasByKey.clear();
   inviteLinks.length = 0;
   callups.length = 0;
+  attendance.length = 0;
   notifications.length = 0;
   loadComunasCatalog();
   idCounter = 0;
@@ -2119,4 +2207,16 @@ export function __seedCallup(
 /** SCRUM-226: filas VIVAS de match_callups. */
 export function __storedCallups(): StoredCallup[] {
   return callups;
+}
+
+/** SCRUM-228: siembra una fila de asistencia (con los chequeos de PK y FK del store). */
+export function __seedAttendance(
+  data: Pick<StoredAttendance, 'matchId' | 'teamId' | 'userId' | 'attended'> & Partial<StoredAttendance>,
+): StoredAttendance {
+  return insertAttendance(data);
+}
+
+/** SCRUM-228: filas VIVAS de match_attendance. */
+export function __storedAttendance(): StoredAttendance[] {
+  return attendance;
 }
