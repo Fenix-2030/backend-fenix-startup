@@ -12,12 +12,15 @@ import type { ComunaView } from '../comunas/serialization';
  * `null` ni `''`), tampoco para su propio email (está en GET /api/users/me).
  * SCRUM-45: TeamSummary y TeamDetail suman `comunas: ComunaView[]` (ordenadas
  * por nombre; [] si el equipo no tiene).
+ * SCRUM-220: TeamSummary y TeamDetail suman `format: 'f5' | 'f7' | 'f11' | null`
+ * (null en equipos sin formato y en todo equipo que no es de fútbol).
  * El campo de BD `User.nombre` se serializa como `name` (contrato wire).
  */
 export interface TeamSummaryView {
   id: string;
   name: string;
   sport: string;
+  format: string | null;
   logoUrl: string | null;
   memberCount: number;
   myRole: string;
@@ -36,6 +39,7 @@ export interface TeamDetailView {
   id: string;
   name: string;
   sport: string;
+  format: string | null;
   logoUrl: string | null;
   archived: boolean;
   createdAt: string;
@@ -48,6 +52,7 @@ export interface TeamRow {
   id: string;
   name: string;
   sport: string;
+  format: string | null;
   logoUrl: string | null;
   archived: boolean;
   createdAt: Date;
@@ -107,6 +112,7 @@ export function toTeamSummary(
     id: team.id,
     name: team.name,
     sport: team.sport,
+    format: team.format,
     logoUrl: team.logoUrl,
     memberCount,
     myRole,
@@ -125,6 +131,7 @@ export function toTeamDetail(
     id: team.id,
     name: team.name,
     sport: team.sport,
+    format: team.format,
     logoUrl: team.logoUrl,
     archived: team.archived,
     createdAt: team.createdAt.toISOString(),
