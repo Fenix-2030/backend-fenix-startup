@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/httpError';
 import { addCalendarDays, formatCalendarDate, startOfSantiagoDay } from '../../utils/santiagoDate';
 import { resolveComunas } from '../comunas/service';
+import { containsOffensiveContent } from '../posts/profanity';
 import {
   toVenueDetail,
   toVenueForTeamSummary,
@@ -23,6 +24,7 @@ import {
   type ListVenuesQuery,
   type OccupancyQuery,
   type UpdateVenueInput,
+  type VenuePriceInput,
 } from './validation';
 
 const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
@@ -30,6 +32,10 @@ const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acci�
 const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
 const VENUE_CHANGED_MESSAGE = 'La cancha cambió, intenta de nuevo';
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+/** SCRUM-222: mismo código que el muro (contrato §2); va en `errors[0].code`. */
+export const OFFENSIVE_CONTENT_CODE = 'OFFENSIVE_CONTENT';
+export const PRICE_NOTE_OFFENSIVE_MESSAGE = 'Ese detalle no se puede publicar. Escríbelo con respeto, sin insultos.';
+export const PRICE_NOTE_FIELD = 'price.note';
 
 /** SCRUM-24: tope defensivo de bloques (la ventana de ≤ 14 días acota el volumen). */
 export const OCCUPANCY_MAX_BLOCKS = 500;
@@ -56,6 +62,36 @@ export function normalizeCity(value: string): string {
   return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
 
+/**
+ * SCRUM-222: el detalle del precio pasa por el MISMO filtro de contenido ofensivo
+ * que las publicaciones del muro (posts/profanity). 422 OFFENSIVE_CONTENT, sin
+ * decir qué palabra gatilló el bloqueo. Es una función pura del body: se evalúa
+ * antes de leer la cancha, como en el muro (400 → 422 → autorización).
+ */
+function assertPriceNoteNotOffensive(price: VenuePriceInput | null | undefined): void {
+  if (price && price.note !== null && containsOffensiveContent(price.note)) {
+    throw new ApiError(422, PRICE_NOTE_OFFENSIVE_MESSAGE, [
+      { field: PRICE_NOTE_FIELD, code: OFFENSIVE_CONTENT_CODE, message: PRICE_NOTE_OFFENSIVE_MESSAGE },
+    ]);
+  }
+}
+
+/**
+ * SCRUM-222: `price` del body → las 3 columnas, SIEMPRE juntas (objeto = reemplaza
+ * el precio completo; null = las 3 en NULL). Al ir en un solo INSERT/UPDATE, dos
+ * ediciones concurrentes no pueden dejar una mezcla que viole "venues_price_check".
+ */
+function priceColumns(price: VenuePriceInput | null): {
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
+} {
+  if (price === null) {
+    return { pricePerHour: null, priceFormat: null, priceNote: null };
+  }
+  return { pricePerHour: price.perHour, priceFormat: price.format, priceNote: price.note };
+}
+
 /** 400 `errors[{ field: 'comunaId', message: 'Comuna inválida: <id>' }]` si no está en el catálogo. */
 async function assertComunaExists(comunaId: string, invalidMessage: string): Promise<void> {
   await resolveComunas(prisma, [comunaId], invalidMessage, COMUNA_ID_FIELD);
@@ -71,6 +107,8 @@ async function assertComunaExists(comunaId: string, invalidMessage: string): Pro
  * - Soft-delete: DELETE marca archived=true, nunca borra la fila.
  * - SCRUM-47: la comuna debe existir en el catálogo (400 'Comuna inválida: <id>'
  *   en el campo `comunaId`), verificado ANTES de escribir.
+ * - SCRUM-222: el precio lo pone, cambia y quita solo el dueño (mismas reglas que
+ *   el resto de la edición); cualquiera que ve la cancha ve su precio.
  */
 /**
  * SCRUM-33 (6): del dueño solo se leen los campos que se serializan; nunca se
@@ -82,6 +120,7 @@ const OWNER_SELECT = { id: true, nombre: true } as const;
 export class VenuesService {
   /** Crea la cancha con ownerId = usuario autenticado y devuelve el detalle. */
   async create(input: CreateVenueInput, userId: string): Promise<VenueDetailView> {
+    assertPriceNoteNotOffensive(input.price);
     await assertComunaExists(input.comunaId, VENUE_INVALID_MESSAGE);
     const created = await prisma.venue.create({
       data: {
@@ -94,6 +133,7 @@ export class VenuesService {
         photos: input.photos,
         comunaId: input.comunaId,
         ownerId: userId,
+        ...priceColumns(input.price),
       },
     });
     return this.getDetail(userId, created.id);
@@ -234,8 +274,15 @@ export class VenuesService {
     return toVenueOccupancy(venueId, formatCalendarDate(query.from), query.days, rows);
   }
 
-  /** Edición parcial (solo owner). Cancha archivada → 409. */
+  /**
+   * Edición parcial (solo owner). Cancha archivada → 409.
+   * SCRUM-222: `price` (objeto o null) se traduce a sus 3 columnas y viaja en el
+   * MISMO `updateMany` condicional (dueño y no archivada) que el resto de los campos.
+   */
   async update(userId: string, venueId: string, patch: UpdateVenueInput): Promise<VenueDetailView> {
+    assertPriceNoteNotOffensive(patch.price);
+    const { price, ...fields } = patch;
+    const data = price === undefined ? fields : { ...fields, ...priceColumns(price) };
     let venue = await this.findOwned(userId, venueId);
     if (venue.archived) {
       throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
@@ -259,7 +306,7 @@ export class VenuesService {
         where: touchesCoords
           ? { id: venueId, ownerId: userId, archived: false, lat: venue.lat, lng: venue.lng }
           : { id: venueId, ownerId: userId, archived: false },
-        data: patch,
+        data,
       });
       if (count === 1) {
         break;

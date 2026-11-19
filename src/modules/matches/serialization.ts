@@ -1,6 +1,7 @@
 import { clock } from '../../utils/clock';
 import { ApiError } from '../../utils/httpError';
 import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serialization';
+import { toVenuePriceView, type VenuePriceView } from '../venues/serialization';
 import type { ClosureView } from './closure';
 import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation';
 
@@ -33,6 +34,9 @@ import { CANCELLABLE_STATUSES, MATCH_SIDES, type MatchSide } from './validation'
  * SCRUM-199 (aditivo, pedido por el code-review de SCRUM-197): `MatchSummary.closure`
  *   = null | Closure, con el MISMO formato y la MISMA semántica relativa a quien
  *   consulta que el detalle. Los reportes de toda la página salen de UNA consulta.
+ * SCRUM-222 (aditivo): `MatchVenueView.price` = `{ perHour, format, note }` o
+ *   `null` si la cancha no tiene precio (mismo shape que las vistas de cancha).
+ *   Sale de las columnas de la cancha que ya trae el include; sin consultas extra.
  */
 export interface MatchTeamView {
   id: string;
@@ -48,6 +52,7 @@ export interface MatchVenueView {
   address: string;
   city: string;
   comuna: ComunaView | null;
+  price: VenuePriceView | null;
 }
 
 export interface MatchViewerView {
@@ -125,6 +130,15 @@ export interface MatchVenueRow {
   city: string;
   comunaId: string | null;
   comuna?: ComunaRow | null;
+  /**
+   * SCRUM-222: columnas de precio de la cancha. El include de siempre
+   * (`venue: { include: { comuna: true } }`) las trae todas. Opcionales en el tipo
+   * para no romper filas armadas a mano en otras tarjetas en paralelo: si faltan,
+   * la vista sale sin precio (`price: null`).
+   */
+  pricePerHour?: number | null;
+  priceFormat?: string | null;
+  priceNote?: string | null;
 }
 
 export interface MatchOwnerRow {
@@ -339,7 +353,18 @@ export function toMatchVenueView(venue: MatchVenueRow | null | undefined): Match
     // Con FK matches → venues un partido siempre tiene cancha; defensivo.
     throw new ApiError(500, 'Inconsistencia de datos: partido sin cancha');
   }
-  return { id: venue.id, name: venue.name, address: venue.address, city: venue.city, comuna: matchVenueComuna(venue) };
+  return {
+    id: venue.id,
+    name: venue.name,
+    address: venue.address,
+    city: venue.city,
+    comuna: matchVenueComuna(venue),
+    price: toVenuePriceView({
+      pricePerHour: venue.pricePerHour ?? null,
+      priceFormat: venue.priceFormat ?? null,
+      priceNote: venue.priceNote ?? null,
+    }),
+  };
 }
 
 /**

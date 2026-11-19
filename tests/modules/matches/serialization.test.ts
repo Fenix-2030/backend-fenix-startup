@@ -141,13 +141,13 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
 
     it('cancha con comuna → { id, nombre } (sin region) y el resto de campos intacto', () => {
       const view = toMatchVenueView({ ...VENUE, comunaId: COMUNA.id, comuna: COMUNA });
-      expect(view).toEqual({ ...VENUE, comuna: { id: 'comuna-nunoa', nombre: 'Ñuñoa' } });
-      expect(Object.keys(view).sort()).toEqual(['address', 'city', 'comuna', 'id', 'name']);
+      expect(view).toEqual({ ...VENUE, comuna: { id: 'comuna-nunoa', nombre: 'Ñuñoa' }, price: null });
+      expect(Object.keys(view).sort()).toEqual(['address', 'city', 'comuna', 'id', 'name', 'price']);
       expect(Object.keys(view.comuna ?? {}).sort()).toEqual(['id', 'nombre']);
     });
 
     it('cancha sin comuna (comunaId null) → comuna null', () => {
-      expect(toMatchVenueView({ ...VENUE, comunaId: null })).toEqual({ ...VENUE, comuna: null });
+      expect(toMatchVenueView({ ...VENUE, comunaId: null })).toEqual({ ...VENUE, comuna: null, price: null });
       expect(toMatchVenueView({ ...VENUE, comunaId: null, comuna: null }).comuna).toBeNull();
     });
 
@@ -172,7 +172,31 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
         address: 'Av. Uno 123',
         city: 'Córdoba',
         comuna: null,
+        price: null,
       });
+    });
+
+    it('SCRUM-222: MatchVenueView.price sale de las columnas de la cancha (objeto o null)', () => {
+      const base = { ...VENUE, comunaId: null };
+      const priced = { ...base, pricePerHour: 25000, priceFormat: 'f7', priceNote: 'Con camarines' };
+      const expected = { perHour: 25000, format: 'f7', note: 'Con camarines' };
+      expect(toMatchVenueView(priced).price).toEqual(expected);
+      expect(toMatchVenueView({ ...priced, priceFormat: null, priceNote: null }).price).toEqual({
+        perHour: 25000,
+        format: null,
+        note: null,
+      });
+      // Sin precio, o fila sin las columnas (armada a mano / `select` parcial): null.
+      expect(toMatchVenueView({ ...base, pricePerHour: null, priceFormat: null, priceNote: null }).price).toBeNull();
+      expect(toMatchVenueView(base).price).toBeNull();
+      // Manda pricePerHour: formato o nota sin precio no se exponen.
+      expect(toMatchVenueView({ ...base, priceFormat: 'f7', priceNote: 'huérfana' }).price).toBeNull();
+
+      const owner = { id: 'user-owner', nombre: 'Capitán' };
+      const row: MatchRow = { ...BASE_ROW, venue: priced };
+      expect(toMatchSummary(row, VIEWER).venue.price).toEqual(expected);
+      expect(toMatchDetail(row, owner, VIEWER).venue.price).toEqual(expected);
+      expect(toMatchSummary(BASE_ROW, VIEWER).venue.price).toBeNull();
     });
   });
 

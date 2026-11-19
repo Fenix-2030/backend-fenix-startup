@@ -98,6 +98,14 @@ model Venue {
   // y el PATCH no permite quitarla. RESTRICT: el catálogo no se borra con referencias.
   comunaId  String?
   comuna    Comuna?  @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  // SCRUM-222: precio de la cancha (lo publica el dueño). Las 3 en NULL = sin precio.
+  // pricePerHour: CLP entero, 1 a 1.000.000. priceFormat: "f5" | "f7" | "f11" (opcional).
+  // priceNote: detalle de 1 a 80 caracteres (opcional). Prisma no modela CHECK:
+  // "venues_price_check" vive en la migración 20261119013500_venue_price (formato y
+  // nota solo si hay precio; rango; token). (Sin realinear columnas a propósito.)
+  pricePerHour Int?
+  priceFormat String?
+  priceNote String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   matches   Match[]
