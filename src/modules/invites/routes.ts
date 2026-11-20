@@ -1,8 +1,8 @@
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
-import { ApiError } from '../../utils/httpError';
+import { requireAuth } from '../../middleware/requireAuth';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { authenticatedUserId, createUserRateLimiter } from '../../utils/rateLimit';
 import { parseIdParam } from '../../utils/validation';
 import { inviteNotFound, isInviteTokenShape } from './rules';
 import { InvitesService, type InvitesServiceOptions } from './service';
@@ -24,13 +24,7 @@ export interface InvitesRouterOptions extends InvitesServiceOptions {
   jwtSecret: string;
 }
 
-/** requireAuth ya garantiza req.user; este helper es defensivo (fail-closed). */
-export function authenticatedUserId(req: Request): string {
-  if (!req.user) {
-    throw new ApiError(401, INVALID_SESSION_MESSAGE);
-  }
-  return req.user.userId;
-}
+export { authenticatedUserId };
 
 function rateLimitHandler(_req: Request, res: Response): void {
   res.status(429).json({ status: 'error', message: INVITES_RATE_LIMIT_MESSAGE });
@@ -42,14 +36,8 @@ function createIpRateLimiter(limit: number): RequestHandler {
 }
 
 /** Por USUARIO (va después de requireAuth), como el muro. */
-function createUserRateLimiter(limit: number): RequestHandler {
-  return rateLimit({
-    windowMs: INVITES_RATE_LIMIT_WINDOW_MS,
-    limit,
-    legacyHeaders: false,
-    keyGenerator: (req) => `user:${authenticatedUserId(req)}`,
-    handler: rateLimitHandler,
-  });
+function userRateLimiter(limit: number): RequestHandler {
+  return createUserRateLimiter(limit, { windowMs: INVITES_RATE_LIMIT_WINDOW_MS, message: INVITES_RATE_LIMIT_MESSAGE });
 }
 
 function parseTeamId(raw: string): string {
@@ -83,7 +71,7 @@ export function teamInviteLinkRouter(options: InvitesRouterOptions): Router {
   const router = Router();
   const service = new InvitesService(options);
   const auth = requireAuth(options.jwtSecret);
-  const manageLimiter = createUserRateLimiter(INVITE_MANAGE_RATE_LIMIT);
+  const manageLimiter = userRateLimiter(INVITE_MANAGE_RATE_LIMIT);
   // Las tres respuestas llevan el token: tampoco se cachean (review de seguridad, B1). Se aplica
   // por ruta y no con `router.use`, para no agregar la cabecera a las demás rutas de /api/teams.
   const guards = [noStore, auth];
@@ -122,7 +110,7 @@ export function invitesRouter(options: InvitesRouterOptions): Router {
   const router = Router();
   const service = new InvitesService(options);
   const viewLimiter = createIpRateLimiter(INVITE_VIEW_RATE_LIMIT);
-  const acceptLimiter = createUserRateLimiter(INVITE_ACCEPT_RATE_LIMIT);
+  const acceptLimiter = userRateLimiter(INVITE_ACCEPT_RATE_LIMIT);
 
   router.use(noStore);
 

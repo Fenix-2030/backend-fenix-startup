@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from 'express';
-import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
+import { requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { authenticatedUserId } from '../../utils/rateLimit';
 import { parseIdParam } from '../../utils/validation';
 import { TeamsService } from './service';
 import {
@@ -26,12 +27,6 @@ export interface TeamsRouterOptions {
 }
 
 /** requireAuth ya garantiza req.user; este helper es defensivo (fail-closed). */
-function authenticatedUserId(req: Request): string {
-  if (!req.user) {
-    throw new ApiError(401, INVALID_SESSION_MESSAGE);
-  }
-  return req.user.userId;
-}
 
 function parseTeamId(raw: string): string {
   return parseIdParam(raw, TEAM_ID_PATTERN, INVALID_TEAM_ID_MESSAGE);

@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from 'express';
-import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
+import { requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { authenticatedUserId } from '../../utils/rateLimit';
 import { clock } from '../../utils/clock';
 import { MatchesService } from './service';
 import { RESULT_INVALID_MESSAGE, validateResultReport } from './closure';
@@ -16,12 +17,6 @@ export interface MatchesRouterOptions {
 }
 
 /** requireAuth ya garantiza req.user; este helper es defensivo (fail-closed). */
-function authenticatedUserId(req: Request): string {
-  if (!req.user) {
-    throw new ApiError(401, INVALID_SESSION_MESSAGE);
-  }
-  return req.user.userId;
-}
 
 function parseMatchId(raw: string): string {
   if (!ID_PATTERN.test(raw)) {

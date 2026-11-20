@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { requireAuth } from '../../middleware/requireAuth';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/httpError';
-import { authenticatedUserId, createUserRateLimiter } from '../posts/routes';
+import { authenticatedUserId, createUserRateLimiter } from '../../utils/rateLimit';
 import { NotificationsService } from './service';
 import { validateListQuery, validateMarkRead } from './validation';
 

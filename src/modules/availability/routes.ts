@@ -3,7 +3,7 @@ import { requireAuth } from '../../middleware/requireAuth';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/httpError';
 import { parseIdParam } from '../../utils/validation';
-import { authenticatedUserId, createUserRateLimiter } from '../posts/routes';
+import { authenticatedUserId, createUserRateLimiter } from '../../utils/rateLimit';
 import { AvailabilityService } from './service';
 import {
   AVAILABILITY_INVALID_MESSAGE,
