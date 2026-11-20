@@ -66,7 +66,7 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     const summary = toMatchSummary(BASE_ROW, VIEWER);
 
     expect(Object.keys(summary).sort()).toEqual(
-      ['closure', 'createdAt', 'endAt', 'id', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue', 'viewer'].sort(),
+      ['closure', 'createdAt', 'endAt', 'id', 'message', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue', 'viewer'].sort(),
     );
     // SCRUM-199: `closure` (null por omisión, igual que el detalle).
     expect(summary.closure).toBeNull();
@@ -91,6 +91,7 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
         'createdAt',
         'endAt',
         'id',
+        'message',
         'owner',
         'ownerId',
         'sport',

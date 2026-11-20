@@ -147,6 +147,8 @@ export interface StoredMatch {
   resultHome: number | null;
   resultAway: number | null;
   closedAt: Date | null;
+  /** SCRUM-233: mensaje al capitán rival (null = sin mensaje). */
+  message: string | null;
 }
 
 /** SCRUM-197: fila de match_result_reports. */
@@ -679,6 +681,7 @@ interface MockClient {
         endAt: Date;
         ownerId: string;
         status?: string;
+        message?: string | null;
       };
     }): Promise<StoredMatch>;
     findUnique(args: {
@@ -1566,6 +1569,7 @@ const prisma: MockClient = {
         endAt: Date;
         ownerId: string;
         status?: string;
+        message?: string | null;
       };
     }): Promise<StoredMatch> {
       matchCounter += 1;
@@ -1587,6 +1591,7 @@ const prisma: MockClient = {
         resultHome: null,
         resultAway: null,
         closedAt: null,
+        message: args.data.message ?? null,
       };
       matchesById.set(match.id, match);
       return { ...match };
@@ -2142,6 +2147,7 @@ export function __seedMatch(overrides: {
   resultHome?: number | null;
   resultAway?: number | null;
   closedAt?: Date | null;
+  message?: string | null;
 }): StoredMatch {
   matchCounter += 1;
   const createdAt = overrides.createdAt ?? new Date(FIXED_CREATED_AT.getTime() + matchCounter * 1000);
@@ -2162,6 +2168,7 @@ export function __seedMatch(overrides: {
     resultHome: overrides.resultHome ?? null,
     resultAway: overrides.resultAway ?? null,
     closedAt: overrides.closedAt ?? null,
+    message: overrides.message ?? null,
   };
   matchesById.set(match.id, match);
   return match;

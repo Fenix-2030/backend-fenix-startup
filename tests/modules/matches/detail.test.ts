@@ -50,6 +50,7 @@ describe('GET /api/matches/:matchId (SCRUM-17 AC-04 + viewer SCRUM-39 AC-19)', (
         'createdAt',
         'endAt',
         'id',
+        'message',
         'owner',
         'ownerId',
         'sport',

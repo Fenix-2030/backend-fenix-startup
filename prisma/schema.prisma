@@ -165,6 +165,10 @@ model Match {
   resultHome       Int?
   resultAway       Int?
   closedAt         DateTime?
+  /// SCRUM-233: mensaje opcional del capitán que propone al capitán rival (1 a 280
+  /// caracteres, una sola línea). NULL = sin mensaje. Prisma no modela CHECK:
+  /// "matches_message_check" vive en la migración 20261120033000_match_message.
+  message          String?
 
   @@index([venueId])
   @@index([ownerId])
