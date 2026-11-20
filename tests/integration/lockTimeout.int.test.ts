@@ -278,6 +278,30 @@ describeIntegration('Lock timeout 55P03 con Prisma 7 → 503 (SCRUM-99, Postgres
     expect(afterRetry?.archived).toBe(true);
     expect(await statusOf(pending)).toBe('cancelado');
   });
+
+  it('SCRUM-220: PATCH /api/teams/:teamId con `format` y la fila del equipo retenida → 503 SERVICE_BUSY con Retry-After, sin cambios, y el reintento lo guarda', async () => {
+    const team = await prisma.team.create({ data: { name: 'Lock formato', sport: 'futbol' } });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: world.outsider.id, role: 'capitan' } });
+    const patchFormat = (): request.Test =>
+      request(app).patch(`/api/teams/${team.id}`).set('Authorization', bearerFor(world.outsider)).send({ format: 'f7' });
+
+    const lock = await holdTeamLock(team.id);
+    let res: request.Response;
+    try {
+      res = await patchFormat();
+    } finally {
+      await lock.release();
+    }
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'error', message: SERVICE_BUSY_MESSAGE });
+    expect(res.headers['retry-after']).toBe(String(SERVICE_BUSY_RETRY_AFTER_S));
+    const afterFail = await prisma.team.findUnique({ where: { id: team.id }, select: { format: true } });
+    expect(afterFail?.format).toBeNull();
+
+    const retry = await patchFormat();
+    expect(retry.status).toBe(200);
+    expect(retry.body.data.format).toBe('f7');
+  });
   /**
    * SCRUM-152 (AC-1): el 503 SERVICE_BUSY por lock timeout REAL lleva
    * `Retry-After` = constante, con el body de siempre, y CORS la expone al

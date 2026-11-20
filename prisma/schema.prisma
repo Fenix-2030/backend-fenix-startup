@@ -44,6 +44,11 @@ model Team {
   id            String           @id @default(cuid())
   name          String
   sport         String // "futbol" | "basquetbol" | "otro" (validado en app)
+  /// SCRUM-220: formato de fútbol "f5" | "f7" | "f11" (jugadores por lado). NULL = sin definir
+  /// u otro deporte. Prisma no modela CHECK: "Team_format_check" vive en la migración
+  /// 20261119012000_team_format (token válido y solo con sport = 'futbol').
+  /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
+  format String?
   logoUrl       String?
   archived      Boolean          @default(false)
   createdAt     DateTime         @default(now())
