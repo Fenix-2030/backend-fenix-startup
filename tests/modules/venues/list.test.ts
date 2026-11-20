@@ -96,6 +96,7 @@ describe('GET /api/venues (SCRUM-16, AC-03)', () => {
       lat: null,
       lng: null,
       comuna: null,
+      price: null, // SCRUM-222
       createdAt: '2026-10-20T12:00:00.000Z',
     });
     // Sin forTeamId la clave inTeamComunas se OMITE (SCRUM-47).

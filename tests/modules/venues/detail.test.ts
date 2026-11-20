@@ -44,6 +44,7 @@ describe('GET /api/venues/:venueId (SCRUM-16, AC-04)', () => {
       lat: -31.4,
       lng: -64.18,
       comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
+      price: null, // SCRUM-222
       archived: false,
       createdAt: '2026-10-20T10:00:00.000Z',
       updatedAt: '2026-10-20T10:00:00.000Z',

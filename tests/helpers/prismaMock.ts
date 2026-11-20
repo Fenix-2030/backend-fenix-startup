@@ -103,6 +103,10 @@ export interface StoredVenue {
   archived: boolean;
   ownerId: string;
   comunaId: string | null;
+  /** SCRUM-222: precio (las 3 en null = sin precio). */
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -407,6 +411,9 @@ interface MockClient {
         photos?: string[];
         comunaId?: string | null;
         ownerId: string;
+        pricePerHour?: number | null;
+        priceFormat?: string | null;
+        priceNote?: string | null;
       };
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes>;
@@ -1187,6 +1194,9 @@ const prisma: MockClient = {
         photos?: string[];
         comunaId?: string | null;
         ownerId: string;
+        pricePerHour?: number | null;
+        priceFormat?: string | null;
+        priceNote?: string | null;
       };
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes> {
@@ -1205,6 +1215,9 @@ const prisma: MockClient = {
         archived: false,
         ownerId: args.data.ownerId,
         comunaId: args.data.comunaId ?? null,
+        pricePerHour: args.data.pricePerHour ?? null,
+        priceFormat: args.data.priceFormat ?? null,
+        priceNote: args.data.priceNote ?? null,
         createdAt,
         updatedAt: createdAt,
       };
@@ -1817,6 +1830,9 @@ export function __seedVenue(overrides: {
   archived?: boolean;
   ownerId: string;
   comunaId?: string | null;
+  pricePerHour?: number | null;
+  priceFormat?: string | null;
+  priceNote?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }): StoredVenue {
@@ -1835,6 +1851,9 @@ export function __seedVenue(overrides: {
     archived: overrides.archived ?? false,
     ownerId: overrides.ownerId,
     comunaId: overrides.comunaId ?? null,
+    pricePerHour: overrides.pricePerHour ?? null,
+    priceFormat: overrides.priceFormat ?? null,
+    priceNote: overrides.priceNote ?? null,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
   };
