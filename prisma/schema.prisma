@@ -60,6 +60,8 @@ model Team {
   comunas       TeamComuna[]
   posts         Post[]
   notifications Notification[]
+  /// SCRUM-203: formación guardada (pizarra táctica). A lo sumo una por equipo.
+  formation     TeamFormation?
 }
 
 model TeamMember {
@@ -514,4 +516,23 @@ model UserAvailabilitySlot {
 
   @@id([userId, day, slot])
   @@map("user_availability_slots")
+}
+
+/// SCRUM-203 · Pizarra táctica: formación del equipo (una por equipo, la guarda el capitán).
+/// `slots` es una lista JSON en el orden de la formación base (0 = arquero) de
+/// `{ x, y, userId }`: x a lo largo de la cancha (0 = arco propio, 100 = arco rival),
+/// y a lo ancho, ambos de 0 a 100; `userId` null = cupo libre. Los titulares son los
+/// `userId` ubicados; la banca, el resto de los miembros actuales (se deriva, no se guarda).
+/// `userId` no tiene FK: quien deja el equipo se lee como cupo libre.
+/// CHECKs (formato, base válida para el formato, slots lista de 5 a 11) en la
+/// migración 20261120213000_team_formation; Prisma no los modela.
+model TeamFormation {
+  teamId    String   @id
+  format    String
+  base      String
+  slots     Json
+  updatedAt DateTime
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@map("team_formations")
 }

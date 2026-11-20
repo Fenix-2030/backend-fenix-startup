@@ -8,6 +8,7 @@ import { authRouter } from './modules/auth/routes';
 import { teamAvailabilityRouter, userAvailabilityRouter } from './modules/availability/routes';
 import { callupsRouter } from './modules/callups/routes';
 import { comunasRouter } from './modules/comunas/routes';
+import { teamFormationRouter } from './modules/formation/routes';
 import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
 import { matchesRouter } from './modules/matches/routes';
 import { notificationsRouter } from './modules/notifications/routes';
@@ -209,6 +210,8 @@ export function createApp(options: AppOptions = {}): express.Express {
   app.use('/api/invites', invitesRouter(inviteOptions));
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
+  // SCRUM-203: pizarra táctica; va ANTES de teamsRouter y solo atiende /:teamId/formation.
+  app.use('/api/teams', teamFormationRouter({ jwtSecret: options.jwtSecret ?? '' }));
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Wire-contract SCRUM-16: canchas, montado bajo /api como auth y teams.
