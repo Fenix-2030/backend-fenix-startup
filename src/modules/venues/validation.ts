@@ -12,6 +12,7 @@ import {
   type CalendarDate,
 } from '../../utils/santiagoDate';
 import { clock } from '../../utils/clock';
+import { FOOTBALL_FORMAT_ERROR, FOOTBALL_FORMATS, isFootballFormat, type FootballFormat } from '../../utils/footballFormats';
 
 /**
  * Validación de inputs del módulo de canchas (SCRUM-16). Los tokens de
@@ -31,8 +32,8 @@ import { clock } from '../../utils/clock';
  *   contenido ofensivo (422) lo aplica el servicio.
  */
 /** SCRUM-222: formato de fútbol (token compartido del contrato; jugadores por lado). */
-export type PriceFormat = 'f5' | 'f7' | 'f11';
-export const PRICE_FORMATS: readonly PriceFormat[] = ['f5', 'f7', 'f11'];
+export type PriceFormat = FootballFormat;
+export const PRICE_FORMATS: readonly PriceFormat[] = FOOTBALL_FORMATS;
 
 export interface VenuePriceInput {
   perHour: number;
@@ -112,7 +113,7 @@ export const PHOTOS_ERROR =
 export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
 export const PRICE_ERROR = 'price debe ser null o un objeto { perHour, format, note }';
 export const PRICE_PER_HOUR_ERROR = 'El precio por hora debe ser un número entero entre 1 y 1.000.000';
-export const PRICE_FORMAT_ERROR = 'El formato debe ser "f5", "f7" o "f11"';
+export const PRICE_FORMAT_ERROR = FOOTBALL_FORMAT_ERROR;
 export const PRICE_NOTE_ERROR = `El detalle debe tener entre 1 y ${PRICE_NOTE_MAX_LENGTH} caracteres`;
 export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
 export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
@@ -275,8 +276,8 @@ function validatePrice(raw: unknown): { errors: FieldError[]; value: VenuePriceI
 
   let format: PriceFormat | null = null;
   if (record.format !== undefined && record.format !== null) {
-    if (typeof record.format === 'string' && PRICE_FORMATS.includes(record.format as PriceFormat)) {
-      format = record.format as PriceFormat;
+    if (isFootballFormat(record.format)) {
+      format = record.format;
     } else {
       errors.push({ field: 'price.format', message: PRICE_FORMAT_ERROR });
     }

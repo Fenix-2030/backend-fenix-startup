@@ -4,7 +4,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/httpError';
 import { parseIdParam } from '../../utils/validation';
 import { ID_PATTERN } from '../matches/validation';
-import { authenticatedUserId, createUserRateLimiter } from '../posts/routes';
+import { authenticatedUserId, createUserRateLimiter } from '../../utils/rateLimit';
 import { CallupsService } from './service';
 import { validateCallupQuery, validateCallupResponse, validateSaveCallup } from './validation';
 

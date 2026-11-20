@@ -1,8 +1,13 @@
 import { Router, type Request, type Response } from 'express';
-import { rateLimit } from 'express-rate-limit';
-import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
+import { requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import {
+  authenticatedUserId,
+  createUserRateLimiter,
+  USER_RATE_LIMIT_MESSAGE,
+  USER_RATE_LIMIT_WINDOW_MS,
+} from '../../utils/rateLimit';
 import { parseIdParam } from '../../utils/validation';
 import { POST_INVALID_MESSAGE, PostsService } from './service';
 import {
@@ -19,44 +24,22 @@ const INVALID_COMMENT_ID_MESSAGE = 'El id del comentario es inválido';
 const COMMENT_INVALID_MESSAGE = 'Datos de comentario inválidos';
 const COMMENTS_QUERY_INVALID_MESSAGE = 'Parámetros de comentarios inválidos';
 
-export const POSTS_RATE_LIMIT_WINDOW_MS = 60_000;
+// SCRUM-231: re-exportados por compatibilidad; el código nuevo importa de utils/rateLimit.
+export { authenticatedUserId, createUserRateLimiter };
+
+export const POSTS_RATE_LIMIT_WINDOW_MS = USER_RATE_LIMIT_WINDOW_MS;
 /** Contrato: crear publicación 10/min por usuario. */
 export const CREATE_POST_RATE_LIMIT = 10;
 /** Contrato: comentar 20/min por usuario (SCRUM-171). */
 export const CREATE_COMMENT_RATE_LIMIT = 20;
-export const POSTS_RATE_LIMIT_MESSAGE = 'Vas muy rápido. Espera un minuto y vuelve a intentarlo.';
+export const POSTS_RATE_LIMIT_MESSAGE = USER_RATE_LIMIT_MESSAGE;
 
 export interface PostsRouterOptions {
   jwtSecret: string;
 }
 
-/** requireAuth ya garantiza req.user; este helper es defensivo (fail-closed). */
-export function authenticatedUserId(req: Request): string {
-  if (!req.user) {
-    throw new ApiError(401, INVALID_SESSION_MESSAGE);
-  }
-  return req.user.userId;
-}
-
 export function parsePostId(raw: string): string {
   return parseIdParam(raw, ID_PATTERN, INVALID_POST_ID_MESSAGE);
-}
-
-/**
- * Rate limit por USUARIO (va después de requireAuth), mismo mecanismo
- * `express-rate-limit` que auth. Store en memoria del proceso, igual que auth:
- * con varios dynos el límite efectivo es N × límite (ver PR).
- */
-export function createUserRateLimiter(limit: number) {
-  return rateLimit({
-    windowMs: POSTS_RATE_LIMIT_WINDOW_MS,
-    limit,
-    legacyHeaders: false,
-    keyGenerator: (req) => `user:${authenticatedUserId(req)}`,
-    handler: (_req, res) => {
-      res.status(429).json({ status: 'error', message: POSTS_RATE_LIMIT_MESSAGE });
-    },
-  });
 }
 
 /**

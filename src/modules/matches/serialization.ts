@@ -136,13 +136,13 @@ export interface MatchVenueRow {
   comuna?: ComunaRow | null;
   /**
    * SCRUM-222: columnas de precio de la cancha. El include de siempre
-   * (`venue: { include: { comuna: true } }`) las trae todas. Opcionales en el tipo
-   * para no romper filas armadas a mano en otras tarjetas en paralelo: si faltan,
-   * la vista sale sin precio (`price: null`).
+   * (`venue: { include: { comuna: true } }`) las trae todas. Obligatorias desde
+   * SCRUM-231 (follow-up 10): un select que las olvide ya no compila en vez de
+   * mostrar el partido sin precio en silencio.
    */
-  pricePerHour?: number | null;
-  priceFormat?: string | null;
-  priceNote?: string | null;
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
 }
 
 export interface MatchOwnerRow {
@@ -366,9 +366,9 @@ export function toMatchVenueView(venue: MatchVenueRow | null | undefined): Match
     city: venue.city,
     comuna: matchVenueComuna(venue),
     price: toVenuePriceView({
-      pricePerHour: venue.pricePerHour ?? null,
-      priceFormat: venue.priceFormat ?? null,
-      priceNote: venue.priceNote ?? null,
+      pricePerHour: venue.pricePerHour,
+      priceFormat: venue.priceFormat,
+      priceNote: venue.priceNote,
     }),
   };
 }

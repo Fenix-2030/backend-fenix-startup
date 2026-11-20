@@ -2,6 +2,7 @@ import type { FieldError } from '../../utils/httpError';
 import { rejectUnknownQuery } from '../../utils/queryParams';
 import { asRecord, isHttpUrl, type ValidationResult } from '../../utils/validation';
 import { validateComunaIds, validateOptionalComunaIds } from '../comunas/validation';
+import { FOOTBALL_FORMAT_ERROR, FOOTBALL_FORMATS, isFootballFormat, type FootballFormat } from '../../utils/footballFormats';
 
 /**
  * Validación de inputs del módulo de equipos. Los enums de serialización son
@@ -20,8 +21,8 @@ export const ROLES: readonly MemberRole[] = ['capitan', 'jugador'];
  * por lado. Solo vale con `sport === 'futbol'`; define los cupos de la pizarra,
  * NO un tope de miembros.
  */
-export type TeamFormat = 'f5' | 'f7' | 'f11';
-export const TEAM_FORMATS: readonly TeamFormat[] = ['f5', 'f7', 'f11'];
+export type TeamFormat = FootballFormat;
+export const TEAM_FORMATS: readonly TeamFormat[] = FOOTBALL_FORMATS;
 /** Único deporte que admite formato. */
 export const FORMAT_SPORT: Sport = 'futbol';
 
@@ -67,7 +68,7 @@ export const SPORT_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"'
 export const LOGO_URL_ERROR = 'logoUrl debe ser una URL http(s) de hasta 2048 caracteres';
 export const EMAIL_ERROR = 'El email es inválido';
 export const ROLE_ERROR = 'El rol debe ser "capitan" o "jugador"';
-export const FORMAT_ERROR = 'El formato debe ser "f5", "f7" o "f11"';
+export const FORMAT_ERROR = FOOTBALL_FORMAT_ERROR;
 export const FORMAT_SPORT_ERROR = 'El formato solo aplica a equipos de fútbol';
 export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
 
@@ -122,10 +123,10 @@ function validateFormat(raw: unknown): {
   if (raw === undefined || raw === null) {
     return { errors: [], value: null };
   }
-  if (typeof raw !== 'string' || !TEAM_FORMATS.includes(raw as TeamFormat)) {
+  if (!isFootballFormat(raw)) {
     return { errors: [{ field: 'format', message: FORMAT_ERROR }], value: undefined };
   }
-  return { errors: [], value: raw as TeamFormat };
+  return { errors: [], value: raw };
 }
 
 /** SCRUM-220: un formato (no nulo) con un deporte válido que no es fútbol → error en `format`. */

@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
-import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
+import { requireAuth } from '../../middleware/requireAuth';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { authenticatedUserId } from '../../utils/rateLimit';
 import { ApiError } from '../../utils/httpError';
 import { USER_COMUNAS_INVALID_MESSAGE, UsersService } from './service';
 import { validateReplaceComunas } from './validation';
@@ -10,12 +11,6 @@ export interface UsersRouterOptions {
 }
 
 /** requireAuth ya garantiza req.user; este helper es defensivo (fail-closed). */
-function authenticatedUserId(req: Request): string {
-  if (!req.user) {
-    throw new ApiError(401, INVALID_SESSION_MESSAGE);
-  }
-  return req.user.userId;
-}
 
 /**
  * Rutas del usuario autenticado (SCRUM-45). Montadas en /api/users.
