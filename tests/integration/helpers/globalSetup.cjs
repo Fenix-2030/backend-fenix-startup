@@ -13,4 +13,10 @@ module.exports = async function globalSetup() {
         '[integration] Ej.: TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5433/fenix_test npm run test:integration\n\n',
     );
   }
+  // SCRUM-107: la suite TLS (tlsCa.int.test.ts) necesita además un Postgres con ssl=on y la CA de prueba.
+  if (!(process.env.TEST_TLS_CA_FILE || '').trim()) {
+    process.stderr.write(
+      '[integration] AVISO: TEST_TLS_CA_FILE no definida → la suite TLS de SCRUM-107 se SALTEA (ver docs/DEPLOY.md).\n',
+    );
+  }
 };
