@@ -47,6 +47,11 @@ import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
  * `lockMatchShared` → filas de match_attendance. Lee match_callups sin lock, no
  * la escribe, y tampoco toma locks de Team ni tiene FKs a "Team".
  *
+ * SCRUM-203 (formación): guardar toma Team FOR SHARE (1) → capitanía en
+ * TeamMember FOR SHARE (2) → INSERT … ON CONFLICT en team_formations. Su FK a
+ * "Team" pide FOR KEY SHARE, compatible con el propio FOR SHARE y con los
+ * FOR NO KEY UPDATE de otras transacciones; espera a un archivado (FOR UPDATE).
+ *
  * Todas estas funciones deben llamarse con el `tx` de una interactive
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.
  */
