@@ -313,7 +313,7 @@ describeIntegration('Notificaciones (SCRUM-195, Postgres real)', () => {
   });
 
   describe('servicio de emisión: tipos que conectan otras tarjetas', () => {
-    it('acepta los 9 tipos del contrato con su categoría; RESULT_* sin actor; nunca al actor', async () => {
+    it('acepta los 9 tipos del contrato y los 2 de la convocatoria (SCRUM-226) con su categoría; RESULT_* sin actor; nunca al actor', async () => {
       const matchId = await insertMatch(world, { status: 'confirmado' });
       await prisma.$transaction(async (tx) => {
         for (const type of NOTIFICATION_TYPES.filter((t) => t !== 'POST_CHEER')) {
@@ -329,7 +329,7 @@ describeIntegration('Notificaciones (SCRUM-195, Postgres real)', () => {
       });
 
       const mine = (await list(world.proposer, '?limit=50')).body.data.items as { type: string; category: string; actor: unknown }[];
-      expect(mine).toHaveLength(8);
+      expect(mine).toHaveLength(10);
       expect(Object.fromEntries(mine.map((n) => [n.type, n.category]))).toEqual({
         CHALLENGE_RECEIVED: 'partidos',
         CHALLENGE_ACCEPTED: 'partidos',
@@ -339,9 +339,11 @@ describeIntegration('Notificaciones (SCRUM-195, Postgres real)', () => {
         RESULT_DISPUTED: 'partidos',
         POST_COMMENT: 'muro',
         TEAM_MEMBER_JOINED: 'equipo',
+        MATCH_CALLUP: 'partidos',
+        MATCH_CALLUP_DECLINED: 'partidos',
       });
       expect(mine.find((n) => n.type === 'RESULT_PENDING')?.actor).toBeNull();
-      expect((await unread(world.proposer)).body.data).toEqual({ total: 8, byCategory: { partidos: 6, muro: 1, equipo: 1 } });
+      expect((await unread(world.proposer)).body.data).toEqual({ total: 10, byCategory: { partidos: 8, muro: 1, equipo: 1 } });
 
       const captain = (await list(world.rivalCaptain)).body.data.items;
       expect(captain).toHaveLength(1);
