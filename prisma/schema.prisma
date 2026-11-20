@@ -25,6 +25,8 @@ model User {
   /// SCRUM-19: partidos que este usuario canceló (registro de cancelación).
   cancelledMatches   Match[]             @relation("MatchCancelledBy")
   comunas            UserComuna[]
+  /// SCRUM-224: disponibilidad semanal (0..1; sin fila = nunca la guardó).
+  availability       UserAvailability?
   /// SCRUM-170: muro (publicaciones, comentarios y "¡Vamos!").
   posts              Post[]
   postComments       PostComment[]
@@ -380,4 +382,46 @@ model MatchResultReport {
   @@id([matchId, teamId])
   @@index([reportedById])
   @@map("match_result_reports")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-224 (épica SCRUM-217, contrato de gestión deportiva §3): disponibilidad
+// semanal del jugador. Es por USUARIO (no por equipo ni por fecha) y es un dato
+// personal: solo la ve su dueño y, agregada, los equipos de los que es miembro.
+//
+// Dos tablas:
+// - user_availability: cabecera, 0..1 fila por usuario. Que exista la fila
+//   significa "guardó su disponibilidad alguna vez" (aunque haya guardado
+//   `slots: []`), y `updatedAt` es cuándo la guardó por última vez. De acá salen
+//   `updatedAt` y `membersAnswered` del contrato.
+// - user_availability_slots: una fila por casilla marcada (día 1 = lunes … 7 =
+//   domingo; franja "manana" | "tarde" | "noche", token wire sin enum de Prisma,
+//   patrón del proyecto). La PK compuesta impide casillas repetidas (y con los
+//   CHECK, más de 21 por usuario). Su FK va a la CABECERA, no a users: la base
+//   garantiza que no hay casillas de alguien que "nunca respondió".
+// Prisma no modela CHECK; viven en la migración user_availability (el schema
+// engine los ignora, sin drift):
+//   "user_availability_slots_day_check"  ("day" BETWEEN 1 AND 7)
+//   "user_availability_slots_slot_check" ("slot" IN ('manana','tarde','noche'))
+// FKs: usuario → cabecera → casillas, todas CASCADE (si la cuenta se borra, su
+// disponibilidad también). Ninguna FK a "Team": escribir la disponibilidad no
+// toma locks sobre equipos (lección de SCRUM-192, ver src/utils/dbLocks.ts).
+// `updatedAt` lo escribe el servicio con su reloj (sin @updatedAt ni default).
+model UserAvailability {
+  userId    String                 @id
+  user      User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  updatedAt DateTime
+  slots     UserAvailabilitySlot[]
+
+  @@map("user_availability")
+}
+
+model UserAvailabilitySlot {
+  userId       String
+  day          Int
+  slot         String
+  availability UserAvailability @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@id([userId, day, slot])
+  @@map("user_availability_slots")
 }
