@@ -17,7 +17,14 @@ import {
   type TeamRow,
   type TeamSummaryView,
 } from './serialization';
-import type { CreateTeamInput, MemberRole, RivalsQueryInput, UpdateTeamInput } from './validation';
+import {
+  FORMAT_SPORT,
+  FORMAT_SPORT_ERROR,
+  type CreateTeamInput,
+  type MemberRole,
+  type RivalsQueryInput,
+  type UpdateTeamInput,
+} from './validation';
 
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
 /** Mismo message que el 400 de validación de routes.ts (comuna inexistente en el catálogo). */
@@ -60,6 +67,8 @@ export class TeamsService {
    * equipo en UNA transacción. Comunas: las de `comunaIds` si vinieron
    * (resueltas contra el catálogo ANTES de escribir: 400 sin filas creadas);
    * si no, una copia de las del creador (pueden ser 0).
+   * SCRUM-220: guarda `format` (la validación ya rechazó un formato con un
+   * deporte que no es fútbol).
    */
   async create(input: CreateTeamInput, userId: string): Promise<TeamDetailView> {
     const team = await prisma.$transaction(async (tx) => {
@@ -68,7 +77,7 @@ export class TeamsService {
         ? await resolveComunas(tx, input.comunaIds, TEAM_INVALID_MESSAGE)
         : await userComunas(tx, userId);
       const created = await tx.team.create({
-        data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl },
+        data: { name: input.name, sport: input.sport, logoUrl: input.logoUrl, format: input.format },
       });
       await tx.teamMember.create({
         data: { teamId: created.id, userId, role: 'capitan' },
@@ -153,11 +162,16 @@ export class TeamsService {
    * capitanía (403 si una transferencia me degradó), resolución de comunas
    * (400 sin escribir nada), campos escalares + `updatedAt` y reemplazo de
    * team_comunas.
+   * SCRUM-220: con `sport` o `format` va por la MISMA transacción (mismos locks,
+   * mismo orden), porque el formato depende del deporte que queda guardado y dos
+   * PATCH concurrentes (uno cambia el deporte, otro pone el formato) no pueden
+   * decidir sobre un deporte ya viejo. Ver `applyFormatRule`.
    */
   async update(userId: string, teamId: string, patch: UpdateTeamInput): Promise<TeamDetailView> {
     await this.requireCaptain(userId, teamId);
     const { comunaIds, ...fields } = patch;
-    if (comunaIds === undefined) {
+    const touchesFormatRule = fields.sport !== undefined || fields.format !== undefined;
+    if (comunaIds === undefined && !touchesFormatRule) {
       await prisma.team.update({ where: { id: teamId }, data: fields });
       return this.getDetail(userId, teamId);
     }
@@ -168,15 +182,48 @@ export class TeamsService {
         throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
       }
       await this.lockCaptainMembership(tx, teamId, userId);
-      const comunas = await resolveComunas(tx, comunaIds, TEAM_INVALID_MESSAGE);
-      await tx.team.update({ where: { id: teamId }, data: { ...fields, updatedAt: new Date() } });
-      await replaceTeamComunas(
-        tx,
-        teamId,
-        comunas.map((comuna) => comuna.id),
-      );
+      const data = touchesFormatRule ? await this.applyFormatRule(tx, teamId, fields) : fields;
+      const comunas =
+        comunaIds === undefined ? null : await resolveComunas(tx, comunaIds, TEAM_INVALID_MESSAGE);
+      await tx.team.update({ where: { id: teamId }, data: { ...data, updatedAt: new Date() } });
+      if (comunas !== null) {
+        await replaceTeamComunas(
+          tx,
+          teamId,
+          comunas.map((comuna) => comuna.id),
+        );
+      }
     }, TX_OPTIONS);
     return this.getDetail(userId, teamId);
+  }
+
+  /**
+   * SCRUM-220: "el formato solo vale con fútbol", decidido con la fila del
+   * equipo ya bloqueada (`FOR UPDATE`), así que el deporte guardado no cambia
+   * hasta el COMMIT. Según el deporte que QUEDA (el del body o, si no vino, el
+   * guardado):
+   * - fútbol → los campos tal cual (el formato solo cambia si vino en el body);
+   * - otro deporte y el body pide un formato → 400 en `format`, sin escribir nada;
+   * - otro deporte → `format: null` en el mismo UPDATE (deja de ser fútbol).
+   * El CHECK "Team_format_check" respalda la regla en la base.
+   */
+  private async applyFormatRule(
+    tx: Tx,
+    teamId: string,
+    fields: Omit<UpdateTeamInput, 'comunaIds'>,
+  ): Promise<Omit<UpdateTeamInput, 'comunaIds'>> {
+    let sport: string | undefined = fields.sport;
+    if (sport === undefined) {
+      const current = await tx.team.findUnique({ where: { id: teamId }, select: { sport: true } });
+      sport = current?.sport;
+    }
+    if (sport === FORMAT_SPORT) {
+      return fields;
+    }
+    if (fields.format !== undefined && fields.format !== null) {
+      throw new ApiError(400, TEAM_INVALID_MESSAGE, [{ field: 'format', message: FORMAT_SPORT_ERROR }]);
+    }
+    return { ...fields, format: null };
   }
 
   /**

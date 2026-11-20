@@ -67,6 +67,8 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
       city: 'Córdoba',
       // SCRUM-123: cancha sin comuna → null (campo aditivo).
       comuna: null,
+      // SCRUM-222: cancha sin precio → null (campo aditivo).
+      price: null,
     });
     expect(match.teams).toEqual([
       { id: scenario.proposerTeamId, name: 'Los Pumas', sport: 'futbol', logoUrl: null, side: 'proponente' },

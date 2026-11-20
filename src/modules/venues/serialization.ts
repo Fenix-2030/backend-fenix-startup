@@ -14,7 +14,16 @@ import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serial
  * serializa como `nombre` (a diferencia de teams, que lo mapea a `name`).
  * SCRUM-94: el owner NO expone `email` (PII de un tercero, §4.2.4); la
  * autorización de edición se resuelve en el servidor por `ownerId`.
+ * SCRUM-222 (contrato de gestión deportiva §2): resumen, resumen por equipo y
+ * detalle suman `price: { perHour, format, note } | null` (null = sin precio).
  */
+/** SCRUM-222: precio publicado por el dueño. `perHour` en CLP enteros. */
+export interface VenuePriceView {
+  perHour: number;
+  format: string | null;
+  note: string | null;
+}
+
 export interface VenueSummaryView {
   id: string;
   name: string;
@@ -25,6 +34,7 @@ export interface VenueSummaryView {
   lat: number | null;
   lng: number | null;
   comuna: ComunaView | null;
+  price: VenuePriceView | null;
   createdAt: string;
 }
 
@@ -56,8 +66,30 @@ export interface VenueRow {
   archived: boolean;
   ownerId: string;
   comunaId: string | null;
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** SCRUM-222: columnas de precio de una fila de cancha (las 3 en null = sin precio). */
+export interface VenuePriceColumns {
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
+}
+
+/**
+ * SCRUM-222: precio de la cancha o `null` si no tiene. Manda `pricePerHour`: sin
+ * precio no se expone formato ni nota (el CHECK "venues_price_check" ya lo impide
+ * en la base; acá es allowlist, no se confía en la fila).
+ */
+export function toVenuePriceView(venue: VenuePriceColumns): VenuePriceView | null {
+  if (venue.pricePerHour === null) {
+    return null;
+  }
+  return { perHour: venue.pricePerHour, format: venue.priceFormat, note: venue.priceNote };
 }
 
 /** Fila con la comuna incluida (`include: { comuna: true }`): requerida para serializar. */
@@ -95,6 +127,7 @@ export function toVenueSummary(venue: VenueWithComunaRow): VenueSummaryView {
     lat: venue.lat,
     lng: venue.lng,
     comuna: venueComuna(venue),
+    price: toVenuePriceView(venue),
     createdAt: venue.createdAt.toISOString(),
   };
 }
@@ -119,6 +152,7 @@ export function toVenueDetail(venue: VenueWithComunaRow, owner: VenueOwnerRow | 
     lat: venue.lat,
     lng: venue.lng,
     comuna: venueComuna(venue),
+    price: toVenuePriceView(venue),
     archived: venue.archived,
     createdAt: venue.createdAt.toISOString(),
     updatedAt: venue.updatedAt.toISOString(),
