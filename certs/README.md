@@ -5,10 +5,6 @@
 `NODE_EXTRA_CA_CERTS=/app/certs/rds-global-bundle.pem`, así `pg` (vía `@prisma/adapter-pg`)
 verifica el certificado de RDS con `sslmode=require` sin desactivar la verificación.
 
-> **Pendiente (SCRUM-107):** el archivo todavía NO está en el repo. La fábrica no pudo descargarlo
-> con integridad verificable y no lo reconstruye de memoria ni lo copia de un sitio no oficial.
-> Mientras falte, los tests de `tests/config/tlsTrust.test.ts` (AC-5/AC-6) fallan a propósito y
-> el PR queda en borrador.
 
 ## Cómo agregarlo (dueño)
 
