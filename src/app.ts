@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
+import { attendanceRouter } from './modules/attendance/routes';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
 import { teamAvailabilityRouter, userAvailabilityRouter } from './modules/availability/routes';
@@ -216,6 +217,9 @@ export function createApp(options: AppOptions = {}): express.Express {
   // SCRUM-226 (CONTRATO de gestión deportiva §4): convocatoria del partido. Va ANTES de
   // matchesRouter y solo atiende /:matchId/callup…
   app.use('/api/matches', callupsRouter({ jwtSecret: options.jwtSecret ?? '' }));
+  // SCRUM-228 (CONTRATO §5): asistencia al partido. Igual que la convocatoria: antes de
+  // matchesRouter y solo atiende /:matchId/attendance.
+  app.use('/api/matches', attendanceRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Wire-contract SCRUM-17: partidos (match-path), montado bajo /api.
   app.use('/api/matches', matchesRouter({ jwtSecret: options.jwtSecret ?? '' }));

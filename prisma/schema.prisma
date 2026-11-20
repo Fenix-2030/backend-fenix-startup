@@ -63,19 +63,21 @@ model Team {
 }
 
 model TeamMember {
-  id           String          @id @default(cuid())
+  id           String            @id @default(cuid())
   teamId       String
   userId       String
-  role         String          @default("jugador") // "capitan" | "jugador"
-  joinedAt     DateTime        @default(now())
-  team         Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role         String            @default("jugador") // "capitan" | "jugador"
+  joinedAt     DateTime          @default(now())
+  team         Team              @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// SCRUM-193: enlace de invitación por el que entró (null = alta por otra vía).
   /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
   inviteLinkId String?
-  inviteLink   TeamInviteLink? @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
+  inviteLink   TeamInviteLink?   @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
   /// SCRUM-226: convocatorias de este miembro (CASCADE: al salir del equipo desaparecen).
   callups      MatchCallup[]
+  /// SCRUM-228: asistencias registradas de este miembro (CASCADE, igual que la convocatoria).
+  attendance   MatchAttendance[]
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
@@ -194,6 +196,8 @@ model MatchTeam {
   resultReport MatchResultReport?
   /// SCRUM-226: convocatoria de este equipo para este partido.
   callups      MatchCallup[]
+  /// SCRUM-228: asistencia de este equipo a este partido.
+  attendance   MatchAttendance[]
 
   @@id([matchId, teamId])
   @@index([teamId])
@@ -435,6 +439,36 @@ model MatchCallup {
   // Índice de la FK a TeamMember: el CASCADE al quitar a un miembro no recorre la tabla.
   @@index([teamId, userId])
   @@map("match_callups")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-228 (épica SCRUM-219, match-path): asistencia al partido.
+// Una fila por partido, equipo y jugador MARCADO por el capitán: `attended` =
+// llegó (true) o faltó (false). Sin fila = sin marcar. Solo la ve el propio
+// equipo; no hay puntajes ni rankings, y no se publica.
+// Mismas FKs y el mismo criterio que match_callups (las dos CASCADE):
+//   (matchId, teamId) → match_teams: el equipo ES uno de los dos del partido.
+//   (teamId, userId)  → TeamMember: el jugador ES miembro actual; al dejar el
+//     equipo su asistencia se borra sola.
+// SIN FK directa a "Team" (lección de SCRUM-192). Que el jugador esté en la
+// lista del partido (convocados o, sin convocatoria, miembros) lo valida el
+// servicio dentro de la transacción (422 NOT_IN_LIST).
+// Orden de locks de quien escribe aquí: TeamMember → matches → match_attendance
+// (ver src/utils/dbLocks.ts).
+model MatchAttendance {
+  matchId   String
+  teamId    String
+  userId    String
+  attended  Boolean
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  matchTeam MatchTeam  @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  member    TeamMember @relation(fields: [teamId, userId], references: [teamId, userId], onDelete: Cascade)
+
+  @@id([matchId, teamId, userId])
+  // Índice de la FK a TeamMember: el CASCADE al quitar a un miembro no recorre la tabla.
+  @@index([teamId, userId])
+  @@map("match_attendance")
 }
 
 // SCRUM-224 (épica SCRUM-217, contrato de gestión deportiva §3): disponibilidad

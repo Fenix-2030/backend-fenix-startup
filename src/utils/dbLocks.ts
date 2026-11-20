@@ -42,6 +42,10 @@ import { TX_LOCK_TIMEOUT_MS } from '../config/transactions';
  * `teamId: null` (lección de SCRUM-192). Quitar a un miembro borra por CASCADE
  * sus filas de match_callups ANTES de anular el enlace (paso 4); ninguna otra
  * transacción toma a la vez match_callups y team_invite_links, así que no hay ciclo.
+ * SCRUM-228 (asistencia): guardar la asistencia usa el MISMO orden, con
+ * match_attendance en el lugar de match_callups (paso 5): capitanía →
+ * `lockMatchShared` → filas de match_attendance. Lee match_callups sin lock, no
+ * la escribe, y tampoco toma locks de Team ni tiene FKs a "Team".
  *
  * Todas estas funciones deben llamarse con el `tx` de una interactive
  * transaction: el lock dura hasta su COMMIT/ROLLBACK.

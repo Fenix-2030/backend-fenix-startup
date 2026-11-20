@@ -86,3 +86,24 @@ rival. Respuestas con el envelope de siempre; los códigos de error van en `erro
 - Rate limit por usuario: 30 escrituras y 120 lecturas por minuto.
 - Locks (ver `src/utils/dbLocks.ts`): membresía → fila del partido (`FOR SHARE`) → `match_callups`.
   No se toman locks de `Team` ni hay FKs a `Team`.
+
+## Asistencia al partido (SCRUM-228)
+
+Contrato de gestión deportiva §5. El capitán marca quiénes llegaron a un partido ya jugado. Solo la
+ve el propio equipo; no genera notificaciones ni puntajes y no se publica.
+
+| Ruta | Quién | Notas |
+|---|---|---|
+| `GET /api/matches/:matchId/attendance` | miembro de uno de los dos equipos | `Attendance` de su equipo; un jugador la ve en solo lectura |
+| `PUT /api/matches/:matchId/attendance` | capitán actual | `{ players: [{ userId, attended }] }` reemplaza la asistencia; se puede corregir |
+
+- Disponible solo si el partido está `confirmado`, ya terminó (`endAt <= ahora`) y no se cerró como
+  "no se jugó"; si no, `409 ATTENDANCE_NOT_AVAILABLE` en las dos rutas.
+- La lista (`players`) son los convocados del equipo si hay convocatoria (con su `role`); si no, los
+  miembros actuales con `role: null`. Marcar a alguien fuera de la lista → `422 NOT_IN_LIST`.
+- `attended`: `true` (llegó), `false` (faltó) o `null` (sin marcar). En el PUT, quien no viene o viene
+  con `null` queda sin marcar; `players: []` borra la asistencia. Máximo 100 jugadores, sin repetidos.
+- `teamId`, el 404 de quien no integra el equipo y `400 TEAM_REQUIRED`: igual que en la convocatoria.
+- Quien deja el equipo pierde sus marcas (FK con `ON DELETE CASCADE` hacia `TeamMember`).
+- Rate limit por usuario: 30 escrituras y 120 lecturas por minuto.
+- Locks: capitanía → fila del partido (`FOR SHARE`) → `match_attendance`. Sin locks de `Team`.
