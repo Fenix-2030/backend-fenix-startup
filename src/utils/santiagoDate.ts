@@ -27,6 +27,14 @@ const santiagoFormatter = new Intl.DateTimeFormat('en-US', {
   era: 'short',
 });
 
+/** SCRUM-166: hora y minuto en Chile (reloj de 24 h, 00..23). */
+const santiagoTimeFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: SANTIAGO_TIME_ZONE,
+  hour: 'numeric',
+  minute: 'numeric',
+  hourCycle: 'h23',
+});
+
 /** Instante UTC de las 00:00 UTC de una fecha calendario (años < 100 sin el mapeo legado de Date.UTC). */
 function utcMidnight(date: CalendarDate): number {
   const d = new Date(0);
@@ -107,4 +115,15 @@ export function startOfSantiagoDay(date: CalendarDate): Date {
     }
   }
   return new Date(hi);
+}
+
+/**
+ * SCRUM-166: minutos transcurridos desde las 00:00 del reloj de Chile para el
+ * instante dado (0..1439), con el offset vigente en ese instante (−03/−04),
+ * vía Intl; nunca con offset fijo ni con la zona del proceso. En la noche del
+ * fin del horario de verano, las 23:xx que ocurren dos veces dan el mismo valor.
+ */
+export function santiagoMinutesOfDay(instant: Date): number {
+  const parts = Object.fromEntries(santiagoTimeFormatter.formatToParts(instant).map((p) => [p.type, p.value]));
+  return Number(parts.hour) * 60 + Number(parts.minute);
 }

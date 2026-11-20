@@ -55,6 +55,9 @@ no los deja (están tomados), usa los que te asigne y ajusta los comandos.
 
    - `CORS_ORIGINS` es el origen exacto del frontend, sin barra final. Es obligatoria con
      `NODE_ENV=production`: sin ella el release falla (SCRUM-52).
+   - `APP_BASE_URL` (opcional, SCRUM-193): origen de la app web con el que se arman los enlaces
+     de invitación (`<origen>/i/<token>`). Sin ella se usa el primer origen de `CORS_ORIGINS`;
+     defínela si `CORS_ORIGINS` lista más de un origen. Es pública, no es un secreto.
    - `GOOGLE_CLIENT_ID` (opcional, SCRUM-14): el client ID web de Google Cloud para
      "Continuar con Google". Es público, no es un secreto. Sin él el botón no aparece.
    - `COOKIE_SECURE` no hace falta: con `NODE_ENV=production` la cookie de sesión ya sale
@@ -89,5 +92,8 @@ vacío. Si aparecen errores de certificado: rollback de código (no apagar la ve
   es una variable faltante o mal escrita.
 - **Rollback de código**: `heroku releases:rollback vNN -a fenix-backend`. No revierte
   migraciones; por eso las migraciones son aditivas.
+- **Migración cancelada por `lock_timeout`** (`P3018`, `55P03`): otra transacción retenía la
+  tabla. Para recuperarla y reintentar, sigue `docs/MIGRATIONS.md` (también trae el patrón de
+  `lock_timeout` para migraciones nuevas).
 - **`heroku config:set` que rompe el arranque**: Heroku revierte la config. Comprueba con
   `heroku config:get NOMBRE -a fenix-backend` después de cada cambio.

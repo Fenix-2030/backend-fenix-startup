@@ -9,45 +9,73 @@ datasource db {
 }
 
 model User {
-  id                 String       @id @default(cuid())
-  email              String       @unique
+  id                 String              @id @default(cuid())
+  email              String              @unique
   /// null = la cuenta entra solo con Google (SCRUM-14).
   passwordHash       String?
   nombre             String
-  createdAt          DateTime     @default(now())
+  createdAt          DateTime            @default(now())
   /// `sub` estable de Google; único. null = sin Google vinculado.
-  googleSub          String?      @unique
+  googleSub          String?             @unique
   /// Refresh tokens emitidos antes de este instante dejan de valer (al vincular Google).
   sessionsValidAfter DateTime?
   teams              TeamMember[]
   venues             Venue[]
-  matches            Match[]
+  matches            Match[]             @relation("MatchOwner")
+  /// SCRUM-19: partidos que este usuario canceló (registro de cancelación).
+  cancelledMatches   Match[]             @relation("MatchCancelledBy")
   comunas            UserComuna[]
+  /// SCRUM-224: disponibilidad semanal (0..1; sin fila = nunca la guardó).
+  availability       UserAvailability?
+  /// SCRUM-170: muro (publicaciones, comentarios y "¡Vamos!").
+  posts              Post[]
+  postComments       PostComment[]
+  postCheers         PostCheer[]
+  /// SCRUM-195: notificaciones recibidas y las que este usuario originó.
+  notifications      Notification[]      @relation("NotificationRecipient")
+  actedNotifications Notification[]      @relation("NotificationActor")
+  /// SCRUM-197: reportes de resultado que cargó como capitán.
+  matchResultReports MatchResultReport[]
 
   @@map("users")
 }
 
 model Team {
-  id         String       @id @default(cuid())
-  name       String
-  sport      String // "futbol" | "basquetbol" | "otro" (validado en app)
-  logoUrl    String?
-  archived   Boolean      @default(false)
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
-  members    TeamMember[]
-  matchTeams MatchTeam[]
-  comunas    TeamComuna[]
+  id            String           @id @default(cuid())
+  name          String
+  sport         String // "futbol" | "basquetbol" | "otro" (validado en app)
+  /// SCRUM-220: formato de fútbol "f5" | "f7" | "f11" (jugadores por lado). NULL = sin definir
+  /// u otro deporte. Prisma no modela CHECK: "Team_format_check" vive en la migración
+  /// 20261119012000_team_format (token válido y solo con sport = 'futbol').
+  /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
+  format        String?
+  logoUrl       String?
+  archived      Boolean          @default(false)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  members       TeamMember[]
+  /// SCRUM-193: enlaces de invitación (a lo sumo uno sin anular; ver TeamInviteLink).
+  inviteLinks   TeamInviteLink[]
+  matchTeams    MatchTeam[]
+  comunas       TeamComuna[]
+  posts         Post[]
+  notifications Notification[]
 }
 
 model TeamMember {
-  id       String   @id @default(cuid())
-  teamId   String
-  userId   String
-  role     String   @default("jugador") // "capitan" | "jugador"
-  joinedAt DateTime @default(now())
-  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String          @id @default(cuid())
+  teamId       String
+  userId       String
+  role         String          @default("jugador") // "capitan" | "jugador"
+  joinedAt     DateTime        @default(now())
+  team         Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SCRUM-193: enlace de invitación por el que entró (null = alta por otra vía).
+  /// (Sin realinear columnas a propósito: menos conflictos con tarjetas en paralelo.)
+  inviteLinkId String?
+  inviteLink   TeamInviteLink? @relation(fields: [inviteLinkId], references: [id], onDelete: SetNull)
+  /// SCRUM-226: convocatorias de este miembro (CASCADE: al salir del equipo desaparecen).
+  callups      MatchCallup[]
   // SCRUM-31: además existe el índice único PARCIAL
   //   "team_members_one_captain_per_team" ON "TeamMember"("teamId") WHERE "role" = 'capitan'
   // (a lo sumo 1 capitán por equipo). Prisma 6 no representa índices parciales:
@@ -56,31 +84,40 @@ model TeamMember {
 
   @@unique([teamId, userId]) // un usuario no puede estar 2 veces en el mismo equipo
   @@index([userId])
+  @@index([inviteLinkId]) // SCRUM-193: el SET NULL de la FK no recorre toda la tabla
 }
 
 // SCRUM-16: canchas deportivas. sports/photos son String[] de Postgres; los
 // tokens wire ('futbol'|'basquetbol'|'otro') se validan en la capa de servicio
 // (sin enum de Prisma para evitar migraciones de enum). Soft-delete = archived.
 model Venue {
-  id        String   @id @default(cuid())
-  name      String
-  sports    String[] // tokens wire: "futbol" | "basquetbol" | "otro" (validado en app)
-  address   String
-  city      String
-  lat       Float?
-  lng       Float?
-  photos    String[] @default([])
-  archived  Boolean  @default(false)
-  ownerId   String
-  owner     User     @relation(fields: [ownerId], references: [id])
+  id           String   @id @default(cuid())
+  name         String
+  sports       String[] // tokens wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  address      String
+  city         String
+  lat          Float?
+  lng          Float?
+  photos       String[] @default([])
+  archived     Boolean  @default(false)
+  ownerId      String
+  owner        User     @relation(fields: [ownerId], references: [id])
   // SCRUM-47 (SCRUM-41 · C): comuna del catálogo. NULL solo en canchas previas
   // a la migración 20261023120000_venue_comuna (sin backfill): el POST la exige
   // y el PATCH no permite quitarla. RESTRICT: el catálogo no se borra con referencias.
-  comunaId  String?
-  comuna    Comuna?  @relation(fields: [comunaId], references: [id], onDelete: Restrict)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  matches   Match[]
+  comunaId     String?
+  comuna       Comuna?  @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  // SCRUM-222: precio de la cancha (lo publica el dueño). Las 3 en NULL = sin precio.
+  // pricePerHour: CLP entero, 1 a 1.000.000. priceFormat: "f5" | "f7" | "f11" (opcional).
+  // priceNote: detalle de 1 a 80 caracteres (opcional). Prisma no modela CHECK:
+  // "venues_price_check" vive en la migración 20261119013500_venue_price (formato y
+  // nota solo si hay precio; rango; token). (Sin realinear columnas a propósito.)
+  pricePerHour Int?
+  priceFormat  String?
+  priceNote    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  matches      Match[]
 
   @@index([ownerId])
   @@index([city])
@@ -95,18 +132,37 @@ model Venue {
 // soporta CHECK). Cancelación = soft (status "cancelado", la fila se conserva).
 // FKs venue/owner: onDelete RESTRICT (default) — Venue y User usan soft-delete.
 model Match {
-  id        String      @id @default(cuid())
-  sport     String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
-  venueId   String
-  venue     Venue       @relation(fields: [venueId], references: [id])
-  startAt   DateTime
-  endAt     DateTime
-  status    String      @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
-  ownerId   String
-  owner     User        @relation(fields: [ownerId], references: [id])
-  teams     MatchTeam[]
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id               String         @id @default(cuid())
+  sport            String // token wire: "futbol" | "basquetbol" | "otro" (validado en app)
+  venueId          String
+  venue            Venue          @relation(fields: [venueId], references: [id])
+  startAt          DateTime
+  endAt            DateTime
+  status           String         @default("propuesto") // "propuesto" | "confirmado" | "rechazado" | "cancelado"
+  ownerId          String
+  owner            User           @relation("MatchOwner", fields: [ownerId], references: [id])
+  teams            MatchTeam[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  // SCRUM-19: registro de la cancelación (DELETE /api/matches/:id). null en los
+  // no cancelados y en los cancelados legados (antes de SCRUM-19 o por archivar equipo).
+  cancelledAt      DateTime?
+  cancelledById    String?
+  cancelledBy      User?          @relation("MatchCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  /// true si se canceló un CONFIRMADO con menos de 24 h para el inicio.
+  lateCancellation Boolean        @default(false)
+  posts            Post[]
+  notifications    Notification[]
+  // SCRUM-197: cierre del partido. NULL = sin cerrar. "jugado" | "no_jugado"
+  // (token interno; la API expone PLAYED / NOT_PLAYED). `status` NO cambia: un
+  // partido cerrado sigue "confirmado" (compatibilidad con clientes actuales).
+  // resultHome = goles del equipo side "proponente"; resultAway = del "rival".
+  // CHECK "matches_closure_check" (migración match_closure): coherencia de las 4
+  // columnas y cerrado ⇒ status = 'confirmado' (un cerrado no se cancela).
+  closureStatus    String?
+  resultHome       Int?
+  resultAway       Int?
+  closedAt         DateTime?
 
   @@index([venueId])
   @@index([ownerId])
@@ -129,11 +185,15 @@ model Match {
 // validado en app). NULL solo en partidos legados de SCRUM-17 (sin backfill).
 // El rival se identifica SIEMPRE por side, nunca por la capitanía actual.
 model MatchTeam {
-  matchId String
-  teamId  String
-  side    String? // "proponente" | "rival" | null (legado)
-  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  team    Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId      String
+  teamId       String
+  side         String? // "proponente" | "rival" | null (legado)
+  match        Match              @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team         Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  /// SCRUM-197: reporte de resultado de este equipo para este partido (0..1).
+  resultReport MatchResultReport?
+  /// SCRUM-226: convocatoria de este equipo para este partido.
+  callups      MatchCallup[]
 
   @@id([matchId, teamId])
   @@index([teamId])
@@ -153,6 +213,7 @@ model Comuna {
   users  UserComuna[]
   teams  TeamComuna[]
   venues Venue[]
+  posts  Post[]
 
   @@map("comunas")
 }
@@ -181,4 +242,238 @@ model TeamComuna {
   @@id([teamId, comunaId])
   @@index([comunaId])
   @@map("team_comunas")
+}
+
+// SCRUM-170 (épica SCRUM-169, Muro): publicaciones. Cada una va a UNA comuna o a
+// UN equipo. `audienceType` es token wire ("comuna" | "team") sin enum de Prisma
+// (patrón del proyecto). Prisma no modela CHECK: la migración
+// 20261112210000_muro_posts crea "posts_audience_check" (exactamente uno de
+// comunaId/teamId, coherente con audienceType) y "posts_body_not_blank".
+// FKs: autor CASCADE; comuna RESTRICT (catálogo); equipo CASCADE (los equipos
+// se archivan, no se borran); partido SET NULL (los partidos tampoco se borran).
+model Post {
+  id            String         @id @default(cuid())
+  authorId      String
+  author        User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body          String         @db.VarChar(500)
+  audienceType  String // "comuna" | "team" (CHECK en la base)
+  comunaId      String?
+  comuna        Comuna?        @relation(fields: [comunaId], references: [id], onDelete: Restrict)
+  teamId        String?
+  team          Team?          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId       String?
+  match         Match?         @relation(fields: [matchId], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  comments      PostComment[]
+  cheers        PostCheer[]
+  notifications Notification[]
+
+  // Feed por cursor (createdAt desc, id desc) filtrado por comuna o por equipo.
+  @@index([comunaId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([teamId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([authorId])
+  // SCRUM-199: índice de la FK matchId (SET NULL al borrar el partido; publicaciones de un partido).
+  @@index([matchId])
+  @@map("posts")
+}
+
+// SCRUM-170: comentarios (los usa SCRUM-171; la tabla se crea ya para que esa
+// tarjeta no necesite migración). Listado por (postId, createdAt asc, id asc).
+model PostComment {
+  id            String         @id @default(cuid())
+  postId        String
+  post          Post           @relation(fields: [postId], references: [id], onDelete: Cascade)
+  authorId      String
+  author        User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body          String         @db.VarChar(300)
+  createdAt     DateTime       @default(now())
+  notifications Notification[]
+
+  @@index([postId, createdAt, id])
+  @@map("post_comments")
+}
+
+// SCRUM-170: "¡Vamos!" (SCRUM-171). PK compuesta = un cheer por usuario y post:
+// la base garantiza la idempotencia.
+model PostCheer {
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([postId, userId])
+  @@map("post_cheers")
+}
+
+// SCRUM-193 (épica SCRUM-192): invitación al equipo por enlace. `token` = 32 bytes
+// de crypto.randomBytes en base64url (256 bits). Se guarda en claro porque el
+// contrato exige devolverle al capitán el enlace activo (un hash no lo permite);
+// ver "Decisiones de seguridad" en el PR. Vence en `expiresAt` (7 días) o al
+// anularse (`revokedAt`). Prisma no modela índices parciales: la migración
+// 20261116214244_team_invite_links crea "team_invite_links_one_active_per_team"
+// (único sobre teamId WHERE "revokedAt" IS NULL) → a lo sumo un enlace sin anular
+// por equipo, garantizado por la base. `createdById` es solo auditoría (sin FK:
+// los usuarios no se borran y así no se toca el modelo User).
+// Quién entró por el enlace: TeamMember.inviteLinkId (SET NULL si el enlace se borra).
+model TeamInviteLink {
+  id          String       @id @default(cuid())
+  teamId      String
+  team        Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  token       String       @unique
+  createdById String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  members     TeamMember[]
+
+  @@index([teamId])
+  @@map("team_invite_links")
+}
+
+// SCRUM-195 (épica SCRUM-192): notificaciones dentro de la app, una fila por
+// destinatario. `type` y `category` son tokens wire sin enum de Prisma (patrón
+// del proyecto); `category` se guarda (derivada de `type`) para filtrar y contar
+// sin leer el tipo. Leída ⇔ `readAt` no es null.
+// Las filas las crea SOLO src/modules/notifications/emitter.ts, dentro de la
+// transacción del evento. POST_CHEER es agrupada: una fila por (userId, postId)
+// con `actorCount` y el último actor.
+// Prisma no modela índices parciales ni CHECK; viven en la migración
+// 20261116214549_notifications (el schema engine los ignora, sin drift):
+//   "notifications_cheer_group_key" UNIQUE ("userId", "postId") WHERE "type" = 'POST_CHEER'
+//   "notifications_unread_idx" ("userId", "category") WHERE "readAt" IS NULL
+//   "notifications_category_check" y "notifications_actor_count_check"
+// FKs: destinatario, equipo, partido, publicación y comentario CASCADE (si la
+// entidad desaparece, la notificación también); actor SET NULL.
+model Notification {
+  id         String       @id @default(cuid())
+  userId     String
+  user       User         @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  type       String
+  category   String // "partidos" | "muro" | "equipo" (CHECK en la base)
+  actorId    String?
+  actor      User?        @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorCount Int          @default(1)
+  teamId     String?
+  team       Team?        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  matchId    String?
+  match      Match?       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  postId     String?
+  post       Post?        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  commentId  String?
+  comment    PostComment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  readAt     DateTime?
+  createdAt  DateTime     @default(now())
+
+  // Listado por cursor (createdAt desc, id desc) del destinatario.
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  // Borrados en cascada de publicaciones y comentarios.
+  @@index([postId])
+  @@index([commentId])
+  @@map("notifications")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-197 (épica SCRUM-192, match-path): cierre del partido.
+// Un reporte de resultado por partido y por equipo: la PK compuesta lo garantiza
+// en la base, y la FK compuesta a match_teams garantiza que el equipo que
+// reporta ES uno de los dos del partido. `home` = goles del equipo side
+// "proponente", `away` = goles del "rival" (orden local/visita del contrato).
+// Prisma no modela CHECK: la migración crea "match_result_reports_shape_check"
+// (notPlayed ⇒ sin marcador; si no, home y away entre 0 y 99).
+// El reporte se puede corregir mientras el partido no esté cerrado; al cerrar
+// queda congelado (el servicio ya no escribe y responde 409).
+// reportedById: SET NULL (el reporte es del equipo, no de la persona).
+model MatchResultReport {
+  matchId      String
+  teamId       String
+  reportedById String?
+  notPlayed    Boolean   @default(false)
+  home         Int?
+  away         Int?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  matchTeam    MatchTeam @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  reportedBy   User?     @relation(fields: [reportedById], references: [id], onDelete: SetNull)
+
+  @@id([matchId, teamId])
+  @@index([reportedById])
+  @@map("match_result_reports")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRUM-226 (épica SCRUM-218, match-path): convocatoria del partido.
+// Una fila por partido, equipo y jugador convocado (PK compuesta). Cada equipo
+// del partido tiene su propia convocatoria; nadie ve la del rival.
+// `role` = "titular" | "banca"; `response` = "voy" | "no_puedo" | NULL (sin
+// responder); `respondedAt` acompaña a `response`. Tokens wire sin enum de Prisma
+// (patrón del proyecto). Prisma no modela CHECK: la migración crea
+// "match_callups_role_check" y "match_callups_response_check" (el schema engine
+// los ignora, sin drift).
+// FKs (las dos CASCADE):
+//   (matchId, teamId) → match_teams: el equipo ES uno de los dos del partido.
+//   (teamId, userId)  → TeamMember: el convocado ES miembro actual del equipo, y
+//     al dejar de serlo su convocatoria se borra sola (no aparece ni cuenta, y no
+//     revive si vuelve a entrar).
+// SIN FK directa a "Team" (lección de SCRUM-192): un INSERT con FK a "Team" toma
+// FOR KEY SHARE sobre el equipo y puede formar deadlock con archivar o editar.
+// Orden de locks de quien escribe aquí: TeamMember → matches → match_callups
+// (ver src/utils/dbLocks.ts).
+model MatchCallup {
+  matchId     String
+  teamId      String
+  userId      String
+  role        String // "titular" | "banca" (CHECK en la base)
+  response    String? // "voy" | "no_puedo" | null = sin responder (CHECK en la base)
+  respondedAt DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  matchTeam   MatchTeam  @relation(fields: [matchId, teamId], references: [matchId, teamId], onDelete: Cascade)
+  member      TeamMember @relation(fields: [teamId, userId], references: [teamId, userId], onDelete: Cascade)
+
+  @@id([matchId, teamId, userId])
+  // Índice de la FK a TeamMember: el CASCADE al quitar a un miembro no recorre la tabla.
+  @@index([teamId, userId])
+  @@map("match_callups")
+}
+
+// SCRUM-224 (épica SCRUM-217, contrato de gestión deportiva §3): disponibilidad
+// semanal del jugador. Es por USUARIO (no por equipo ni por fecha) y es un dato
+// personal: solo la ve su dueño y, agregada, los equipos de los que es miembro.
+//
+// Dos tablas:
+// - user_availability: cabecera, 0..1 fila por usuario. Que exista la fila
+//   significa "guardó su disponibilidad alguna vez" (aunque haya guardado
+//   `slots: []`), y `updatedAt` es cuándo la guardó por última vez. De acá salen
+//   `updatedAt` y `membersAnswered` del contrato.
+// - user_availability_slots: una fila por casilla marcada (día 1 = lunes … 7 =
+//   domingo; franja "manana" | "tarde" | "noche", token wire sin enum de Prisma,
+//   patrón del proyecto). La PK compuesta impide casillas repetidas (y con los
+//   CHECK, más de 21 por usuario). Su FK va a la CABECERA, no a users: la base
+//   garantiza que no hay casillas de alguien que "nunca respondió".
+// Prisma no modela CHECK; viven en la migración user_availability (el schema
+// engine los ignora, sin drift):
+//   "user_availability_slots_day_check"  ("day" BETWEEN 1 AND 7)
+//   "user_availability_slots_slot_check" ("slot" IN ('manana','tarde','noche'))
+// FKs: usuario → cabecera → casillas, todas CASCADE (si la cuenta se borra, su
+// disponibilidad también). Ninguna FK a "Team": escribir la disponibilidad no
+// toma locks sobre equipos (lección de SCRUM-192, ver src/utils/dbLocks.ts).
+// `updatedAt` lo escribe el servicio con su reloj (sin @updatedAt ni default).
+model UserAvailability {
+  userId    String                 @id
+  user      User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  updatedAt DateTime
+  slots     UserAvailabilitySlot[]
+
+  @@map("user_availability")
+}
+
+model UserAvailabilitySlot {
+  userId       String
+  day          Int
+  slot         String
+  availability UserAvailability @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@id([userId, day, slot])
+  @@map("user_availability_slots")
 }

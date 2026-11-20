@@ -49,7 +49,7 @@ export async function resetDatabase(): Promise<void> {
   }
   await prisma.$executeRawUnsafe(
     // SCRUM-45: "comunas" es catálogo (lo carga la migración) y NO se trunca.
-    'TRUNCATE TABLE "user_comunas", "team_comunas", "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "post_cheers", "post_comments", "posts", "user_comunas", "team_comunas", "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
   );
 }
 

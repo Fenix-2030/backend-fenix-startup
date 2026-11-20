@@ -43,6 +43,7 @@ describe('loadEnv', () => {
       COOKIE_SECURE: false,
       TRUST_PROXY: 0,
       GOOGLE_CLIENT_ID: null,
+      APP_BASE_URL: null,
     });
   });
 
@@ -165,5 +166,29 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...validSource, COOKIE_SECURE: 'yes' })).toThrow(
       /COOKIE_SECURE inválido/,
     );
+  });
+
+  describe('SCRUM-193: APP_BASE_URL y CORS_ORIGINS sin orígenes', () => {
+    it('APP_BASE_URL es opcional (null) y se normaliza al origin', () => {
+      expect(loadEnv(validSource).APP_BASE_URL).toBeNull();
+      expect(loadEnv({ ...validSource, APP_BASE_URL: '   ' }).APP_BASE_URL).toBeNull();
+      expect(loadEnv({ ...validSource, APP_BASE_URL: ' https://App.Fenix.cl/ ' }).APP_BASE_URL).toBe('https://app.fenix.cl');
+      expect(loadEnv({ ...validSource, APP_BASE_URL: 'http://localhost:5173' }).APP_BASE_URL).toBe('http://localhost:5173');
+    });
+
+    it.each(['app.fenix.cl', 'ftp://app.fenix.cl', 'javascript:alert(1)', 'https://app.fenix.cl/i', 'https://app.fenix.cl?x=1', 'https://u:p@app.fenix.cl'])(
+      'APP_BASE_URL inválida lanza error: %s',
+      (value) => {
+        expect(() => loadEnv({ ...validSource, APP_BASE_URL: value })).toThrow(/APP_BASE_URL inválida/);
+      },
+    );
+
+    it('en producción falla si CORS_ORIGINS no deja ningún origen tras el split (p. ej. ",")', () => {
+      for (const value of [',', ' , ,']) {
+        expect(() => loadEnv({ ...prodSource, CORS_ORIGINS: value })).toThrow(/CORS_ORIGINS es obligatoria en producción/);
+      }
+      // Fuera de producción no cambia: lista vacía, como antes.
+      expect(loadEnv({ ...validSource, NODE_ENV: 'test', CORS_ORIGINS: ',' }).CORS_ORIGINS).toEqual([]);
+    });
   });
 });

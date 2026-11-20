@@ -1,5 +1,7 @@
 import {
   END_AT_ERROR,
+  FROM_QUERY_ERROR,
+  LIST_MATCHES_QUERY_PARAMS,
   MATCH_STATUSES,
   START_AT_ERROR,
   validateCreateMatch,
@@ -240,6 +242,54 @@ describe('validateListMatchesQuery (SCRUM-39, AC-17)', () => {
   it('acumula errores de varios params', () => {
     const { errors } = validateListMatchesQuery({ scope: 'x', status: 'y', limit: '0', offset: '-1' });
     expect(fields(errors)).toEqual(['scope', 'status', 'limit', 'offset']);
+  });
+
+  describe('from (SCRUM-175)', () => {
+    it('sin from → la clave no existe en el value (retrocompatible)', () => {
+      expect('from' in (validateListMatchesQuery({}).value ?? {})).toBe(false);
+    });
+
+    it.each([
+      ['2026-11-13T10:00:00Z', '2026-11-13T10:00:00.000Z'],
+      ['2026-11-13T10:00:00.500Z', '2026-11-13T10:00:00.500Z'],
+      ['2026-11-13T07:00:00-03:00', '2026-11-13T10:00:00.000Z'],
+      ['2020-01-01T00:00:00+00:00', '2020-01-01T00:00:00.000Z'],
+    ])('acepta from=%s (puede ser pasado)', (raw, iso) => {
+      const { errors, value } = validateListMatchesQuery({ from: raw });
+      expect(errors).toEqual([]);
+      expect(value?.from?.toISOString()).toBe(iso);
+    });
+
+    it.each([
+      '2026-02-30T10:00:00Z',
+      '2026-11-13T24:00:00Z',
+      'ayer',
+      '2026-11-13T10:00Z',
+      '2026-11-13',
+      '2026-11-13T10:00:00',
+      '',
+    ])('rechaza from=%j con FROM_QUERY_ERROR', (raw) => {
+      expect(validateListMatchesQuery({ from: raw })).toEqual({
+        errors: [{ field: 'from', message: FROM_QUERY_ERROR }],
+        value: null,
+      });
+    });
+
+    it('el mensaje del contrato es exacto', () => {
+      expect(FROM_QUERY_ERROR).toBe('from debe ser una fecha ISO 8601');
+    });
+
+    it('repetido o anidado → 400 en from por rejectUnknownQuery', () => {
+      for (const from of [['a', 'b'], { x: '1' }]) {
+        const { errors, value } = validateListMatchesQuery({ from });
+        expect(value).toBeNull();
+        expect(fields(errors)).toEqual(['from']);
+      }
+    });
+
+    it('LIST_MATCHES_QUERY_PARAMS incluye from', () => {
+      expect(LIST_MATCHES_QUERY_PARAMS).toContain('from');
+    });
   });
 
   it('la validación de update (PATCH) fue eliminada (AC-12)', () => {

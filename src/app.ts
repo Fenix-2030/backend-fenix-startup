@@ -4,8 +4,13 @@ import express from 'express';
 import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
+import { teamAvailabilityRouter, userAvailabilityRouter } from './modules/availability/routes';
+import { callupsRouter } from './modules/callups/routes';
 import { comunasRouter } from './modules/comunas/routes';
+import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
 import { matchesRouter } from './modules/matches/routes';
+import { notificationsRouter } from './modules/notifications/routes';
+import { postsRouter } from './modules/posts/routes';
 import { teamsRouter } from './modules/teams/routes';
 import { usersRouter } from './modules/users/routes';
 import { venuesRouter } from './modules/venues/routes';
@@ -13,6 +18,8 @@ import { ApiError } from './utils/httpError';
 import { mapPrismaError } from './utils/prismaErrors';
 
 const DEFAULT_CORS_ORIGIN = 'http://localhost:5173';
+/** SCRUM-152: cabeceras no safelisted que el frontend (orígenes permitidos) puede leer. */
+const CORS_EXPOSED_HEADERS = ['Retry-After'];
 
 /**
  * Punto de montaje de auth: lo usan el guard CSRF y el router. Una sola
@@ -73,6 +80,9 @@ export function errorHandler(
     if (err.errors) {
       payload.errors = err.errors;
     }
+    if (err.retryAfterSeconds !== undefined) {
+      res.set('Retry-After', String(err.retryAfterSeconds));
+    }
     res.status(err.status).json(payload);
     return;
   }
@@ -119,6 +129,11 @@ export interface AppOptions {
   trustProxy?: number;
   /** SCRUM-14: verificador de ID tokens de Google (null = login con Google desactivado). */
   googleVerifier?: GoogleVerifier | null;
+  /**
+   * SCRUM-193: origen de la app web para los enlaces de invitación (`APP_BASE_URL`).
+   * null/ausente = primer origen de `corsOrigins`.
+   */
+  appBaseUrl?: string | null;
 }
 
 /**
@@ -133,10 +148,18 @@ export function createApp(options: AppOptions = {}): express.Express {
   }
   const corsOrigins = options.corsOrigins ?? [DEFAULT_CORS_ORIGIN];
 
+  // SCRUM-152: `Retry-After` (503 SERVICE_BUSY) no es safelisted; se expone
+  // solo a orígenes permitidos, así un origen no permitido recibe exactamente
+  // las mismas cabeceras CORS que antes.
   app.use(
-    cors({
-      origin: corsOrigins,
-      credentials: true,
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      const allowed = typeof origin === 'string' && corsOrigins.includes(origin);
+      callback(null, {
+        origin: corsOrigins,
+        credentials: true,
+        ...(allowed ? { exposedHeaders: CORS_EXPOSED_HEADERS } : {}),
+      });
     }),
   );
 
@@ -165,7 +188,24 @@ export function createApp(options: AppOptions = {}): express.Express {
   // SCRUM-45: catálogo de comunas PÚBLICO (sin requireAuth: el registro lo
   // necesita antes del login) y perfil del usuario autenticado.
   app.use('/api/comunas', comunasRouter());
+  // SCRUM-224 (gestión deportiva §3): disponibilidad semanal del jugador. Van ANTES de
+  // usersRouter y de los routers de /api/teams; solo atienden `/me/availability` y
+  // `/:teamId/availability`, lo demás sigue de largo.
+  app.use('/api/users', userAvailabilityRouter({ jwtSecret: options.jwtSecret ?? '' }));
+  app.use('/api/teams', teamAvailabilityRouter({ jwtSecret: options.jwtSecret ?? '' }));
   app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // SCRUM-193 (contrato SCRUM-192 §1): invitación por enlace. `url` del enlace =
+  // `<origen de la app>/i/<token>`. El origen sale de APP_BASE_URL si está definida; si no,
+  // del primer origen de CORS_ORIGINS (con un solo origen, que es el caso normal, coinciden).
+  const inviteOptions = {
+    jwtSecret: options.jwtSecret ?? '',
+    appBaseUrl: options.appBaseUrl ?? corsOrigins[0] ?? DEFAULT_CORS_ORIGIN,
+  };
+  // Rutas del capitán: van ANTES de teamsRouter y solo atienden /:teamId/invite-link…
+  app.use('/api/teams', teamInviteLinkRouter(inviteOptions));
+  // Vista pública (sin sesión) y aceptación (con sesión) por token.
+  app.use('/api/invites', invitesRouter(inviteOptions));
 
   // Wire-contract SCRUM-15: montado bajo el MISMO prefijo /api que auth.
   app.use('/api/teams', teamsRouter({ jwtSecret: options.jwtSecret ?? '' }));
@@ -173,8 +213,18 @@ export function createApp(options: AppOptions = {}): express.Express {
   // Wire-contract SCRUM-16: canchas, montado bajo /api como auth y teams.
   app.use('/api/venues', venuesRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
+  // SCRUM-226 (CONTRATO de gestión deportiva §4): convocatoria del partido. Va ANTES de
+  // matchesRouter y solo atiende /:matchId/callup…
+  app.use('/api/matches', callupsRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
   // Wire-contract SCRUM-17: partidos (match-path), montado bajo /api.
   app.use('/api/matches', matchesRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // Contrato del Muro (SCRUM-170, épica SCRUM-169): publicaciones, montado bajo /api.
+  app.use('/api/posts', postsRouter({ jwtSecret: options.jwtSecret ?? '' }));
+
+  // SCRUM-195 (épica SCRUM-192): notificaciones del usuario autenticado.
+  app.use('/api/notifications', notificationsRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // Handler 404 genérico: responde JSON consistente en rutas inexistentes.
   app.use((_req, res) => {

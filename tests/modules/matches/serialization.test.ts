@@ -34,7 +34,7 @@ const BASE_ROW: MatchRow = {
   ownerId: 'user-owner',
   createdAt: new Date('2030-01-01T12:00:00.000Z'),
   updatedAt: new Date('2030-01-02T12:00:00.000Z'),
-  venue: { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba' },
+  venue: { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Córdoba', comunaId: null },
   // Rival primero a propósito: la serialización ordena proponente → rival.
   teams: [
     { matchId: 'match-1', teamId: 'team-b', side: 'rival', team: TEAM_B },
@@ -66,8 +66,10 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     const summary = toMatchSummary(BASE_ROW, VIEWER);
 
     expect(Object.keys(summary).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue', 'viewer'].sort(),
+      ['closure', 'createdAt', 'endAt', 'id', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'venue', 'viewer'].sort(),
     );
+    // SCRUM-199: `closure` (null por omisión, igual que el detalle).
+    expect(summary.closure).toBeNull();
     expect(summary.startAt).toBe('2030-01-15T18:00:00.000Z');
     expect(summary.createdAt).toBe('2030-01-01T12:00:00.000Z');
     expect(summary.viewer).toBe(VIEWER);
@@ -83,7 +85,22 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     const detail = toMatchDetail(BASE_ROW, row, VIEWER);
 
     expect(Object.keys(detail).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
+      [
+        'cancellation',
+        'closure',
+        'createdAt',
+        'endAt',
+        'id',
+        'owner',
+        'ownerId',
+        'sport',
+        'startAt',
+        'status',
+        'teams',
+        'updatedAt',
+        'venue',
+        'viewer',
+      ].sort(),
     );
     expect(detail.owner).toEqual({ id: 'user-owner', name: 'Capitán' });
     expect(Object.keys(detail.owner).sort()).toEqual(['id', 'name']);
@@ -116,6 +133,71 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
     );
     expect(() => toMatchVenueView(null)).toThrow('Inconsistencia de datos: partido sin cancha');
     expect(() => toMatchDetail(BASE_ROW, null, VIEWER)).toThrow('Inconsistencia de datos: partido sin dueño');
+  });
+
+  describe('MatchVenueView.comuna (SCRUM-123)', () => {
+    const VENUE = { id: 'venue-1', name: 'Cancha Central', address: 'Av. Uno 123', city: 'Santiago' };
+    const COMUNA = { id: 'comuna-nunoa', nombre: 'Ñuñoa', region: 'RM' };
+
+    it('cancha con comuna → { id, nombre } (sin region) y el resto de campos intacto', () => {
+      const view = toMatchVenueView({ ...VENUE, comunaId: COMUNA.id, comuna: COMUNA });
+      expect(view).toEqual({ ...VENUE, comuna: { id: 'comuna-nunoa', nombre: 'Ñuñoa' }, price: null });
+      expect(Object.keys(view).sort()).toEqual(['address', 'city', 'comuna', 'id', 'name', 'price']);
+      expect(Object.keys(view.comuna ?? {}).sort()).toEqual(['id', 'nombre']);
+    });
+
+    it('cancha sin comuna (comunaId null) → comuna null', () => {
+      expect(toMatchVenueView({ ...VENUE, comunaId: null })).toEqual({ ...VENUE, comuna: null, price: null });
+      expect(toMatchVenueView({ ...VENUE, comunaId: null, comuna: null }).comuna).toBeNull();
+    });
+
+    it('comunaId sin la relación incluida → 500 defensivo (nunca null silencioso)', () => {
+      expect(() => toMatchVenueView({ ...VENUE, comunaId: COMUNA.id })).toThrow(
+        'Inconsistencia de datos: cancha sin comuna',
+      );
+      expect(() => toMatchVenueView({ ...VENUE, comunaId: COMUNA.id, comuna: null })).toThrow(
+        'Inconsistencia de datos: cancha sin comuna',
+      );
+    });
+
+    it('MatchSummary y MatchDetail exponen venue.comuna (con y sin comuna)', () => {
+      const withComuna: MatchRow = { ...BASE_ROW, venue: { ...VENUE, comunaId: COMUNA.id, comuna: COMUNA } };
+      const owner = { id: 'user-owner', nombre: 'Capitán' };
+      expect(toMatchSummary(withComuna, VIEWER).venue.comuna).toEqual({ id: 'comuna-nunoa', nombre: 'Ñuñoa' });
+      expect(toMatchDetail(withComuna, owner, VIEWER).venue.comuna).toEqual({ id: 'comuna-nunoa', nombre: 'Ñuñoa' });
+      expect(toMatchSummary(BASE_ROW, VIEWER).venue.comuna).toBeNull();
+      expect(toMatchDetail(BASE_ROW, owner, VIEWER).venue).toEqual({
+        id: 'venue-1',
+        name: 'Cancha Central',
+        address: 'Av. Uno 123',
+        city: 'Córdoba',
+        comuna: null,
+        price: null,
+      });
+    });
+
+    it('SCRUM-222: MatchVenueView.price sale de las columnas de la cancha (objeto o null)', () => {
+      const base = { ...VENUE, comunaId: null };
+      const priced = { ...base, pricePerHour: 25000, priceFormat: 'f7', priceNote: 'Con camarines' };
+      const expected = { perHour: 25000, format: 'f7', note: 'Con camarines' };
+      expect(toMatchVenueView(priced).price).toEqual(expected);
+      expect(toMatchVenueView({ ...priced, priceFormat: null, priceNote: null }).price).toEqual({
+        perHour: 25000,
+        format: null,
+        note: null,
+      });
+      // Sin precio, o fila sin las columnas (armada a mano / `select` parcial): null.
+      expect(toMatchVenueView({ ...base, pricePerHour: null, priceFormat: null, priceNote: null }).price).toBeNull();
+      expect(toMatchVenueView(base).price).toBeNull();
+      // Manda pricePerHour: formato o nota sin precio no se exponen.
+      expect(toMatchVenueView({ ...base, priceFormat: 'f7', priceNote: 'huérfana' }).price).toBeNull();
+
+      const owner = { id: 'user-owner', nombre: 'Capitán' };
+      const row: MatchRow = { ...BASE_ROW, venue: priced };
+      expect(toMatchSummary(row, VIEWER).venue.price).toEqual(expected);
+      expect(toMatchDetail(row, owner, VIEWER).venue.price).toEqual(expected);
+      expect(toMatchSummary(BASE_ROW, VIEWER).venue.price).toBeNull();
+    });
   });
 
   describe('toMatchViewer (AC-19)', () => {
@@ -171,9 +253,9 @@ describe('Serialización (SCRUM-17 AC-10 + SCRUM-39 §8)', () => {
       expect(viewer).toMatchObject({ canAccept: expected, canReject: expected });
     });
 
-    it('fecha pasada no altera canCancel (la regla del cancel es de SCRUM-19)', () => {
+    it('SCRUM-19: desde la hora de inicio el owner ya no puede cancelar (canCancel=false)', () => {
       const now = new Date(BASE_ROW.startAt.getTime() + 1);
-      expect(toMatchViewer(BASE_ROW, 'user-owner', [], now).canCancel).toBe(true);
+      expect(toMatchViewer(BASE_ROW, 'user-owner', [], now).canCancel).toBe(false);
     });
 
     it('isMatchResponseExpired: true desde startAt inclusive', () => {

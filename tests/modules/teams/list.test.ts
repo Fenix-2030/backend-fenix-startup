@@ -58,6 +58,7 @@ describe('GET /api/teams (SCRUM-15, AC-03)', () => {
       id: 'team-b',
       name: 'Equipo B',
       sport: 'basquetbol',
+      format: null, // SCRUM-220
       logoUrl: null,
       memberCount: 2,
       myRole: 'capitan',
