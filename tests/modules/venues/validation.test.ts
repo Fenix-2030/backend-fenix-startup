@@ -29,6 +29,7 @@ describe('validateCreateVenue (SCRUM-16, unit)', () => {
       lng: -64.18,
       photos: ['https://cdn.example.com/f1.jpg'],
       comunaId: 'nunoa',
+      price: null, // SCRUM-222: ausente → sin precio
     });
   });
 
@@ -188,5 +189,41 @@ describe('validateListVenuesQuery (SCRUM-16, unit)', () => {
     const { value } = validateListVenuesQuery({ limit: '50', offset: '0' });
     expect(value?.limit).toBe(50);
     expect(value?.offset).toBe(0);
+  });
+});
+
+describe('validateListVenuesQuery — forma de la query (SCRUM-92, unit)', () => {
+  it('param desconocido → errors[{field}] y value null, sin validar los demás valores', () => {
+    const { errors, value } = validateListVenuesQuery({ foo: '1', limit: '0' });
+    expect(value).toBeNull();
+    expect(errors.map((e) => e.field)).toEqual(['foo']);
+  });
+
+  it('param conocido repetido (array de qs) → error en ese field', () => {
+    const { errors, value } = validateListVenuesQuery({ includeArchived: ['true', 'true'] });
+    expect(value).toBeNull();
+    expect(errors.map((e) => e.field)).toEqual(['includeArchived']);
+  });
+
+  it('todos los params conocidos juntos siguen siendo válidos', () => {
+    const { errors, value } = validateListVenuesQuery({
+      city: 'Córdoba',
+      sport: 'futbol',
+      comunaId: 'nunoa',
+      forTeamId: 'team-1',
+      includeArchived: 'true',
+      limit: '10',
+      offset: '5',
+    });
+    expect(errors).toEqual([]);
+    expect(value).toEqual({
+      city: 'Córdoba',
+      sport: 'futbol',
+      comunaId: 'nunoa',
+      forTeamId: 'team-1',
+      includeArchived: true,
+      limit: 10,
+      offset: 5,
+    });
   });
 });

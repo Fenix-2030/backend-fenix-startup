@@ -83,7 +83,7 @@ describeIntegration('Migración venue_comuna (SCRUM-47, AC-C1, Postgres real)', 
     expect(columns).toEqual([{ data_type: 'text', is_nullable: 'YES', column_default: null }]);
 
     const fks = await prisma.$queryRaw<{ ref: string; del: string; upd: string }[]>`
-      SELECT confrelid::regclass::text AS ref, confdeltype AS del, confupdtype AS upd
+      SELECT confrelid::regclass::text AS ref, confdeltype::text AS del, confupdtype::text AS upd
       FROM pg_constraint WHERE conname = 'venues_comunaId_fkey'`;
     expect(fks).toEqual([{ ref: 'comunas', del: 'r', upd: 'c' }]);
     expect(await schemaState(prisma)).toEqual({ column: true, index: true, fk: true });

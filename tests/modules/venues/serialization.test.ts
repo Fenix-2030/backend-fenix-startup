@@ -14,6 +14,9 @@ const ROW = {
   ownerId: 'user-1',
   comunaId: 'nunoa',
   comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
+  pricePerHour: null as number | null,
+  priceFormat: null as string | null,
+  priceNote: null as string | null,
   createdAt: new Date('2026-10-20T10:00:00.000Z'),
   updatedAt: new Date('2026-10-20T11:00:00.000Z'),
 };
@@ -32,10 +35,11 @@ describe('serialization de canchas (SCRUM-16, AC-09 — tokens exactos)', () => 
       lat: -31.4,
       lng: -64.18,
       comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
+      price: null, // SCRUM-222
       createdAt: '2026-10-20T10:00:00.000Z',
     });
     expect(Object.keys(summary).sort()).toEqual(
-      ['address', 'city', 'comuna', 'createdAt', 'id', 'lat', 'lng', 'name', 'photos', 'sports'].sort(),
+      ['address', 'city', 'comuna', 'createdAt', 'id', 'lat', 'lng', 'name', 'photos', 'price', 'sports'].sort(),
     );
   });
 
@@ -45,12 +49,11 @@ describe('serialization de canchas (SCRUM-16, AC-09 — tokens exactos)', () => 
     expect(summary.lng).toBeNull();
   });
 
-  it('toVenueDetail: shape exacto con owner {id,email,nombre} (BD nombre = wire nombre)', () => {
-    const detail = toVenueDetail(ROW, {
-      id: 'user-1',
-      email: 'owner@fenix.app',
-      nombre: 'Dueño Cancha',
-    });
+  it('toVenueDetail: shape exacto con owner {id,nombre} (BD nombre = wire nombre; SCRUM-94: sin email)', () => {
+    // Fila con campos de cuenta de más: la serialización elige campos explícitamente
+    // y descarta email y passwordHash aunque vengan cargados.
+    const ownerRow = { id: 'user-1', email: 'owner@fenix.app', passwordHash: 'hash', nombre: 'Dueño Cancha' };
+    const detail = toVenueDetail(ROW, ownerRow);
 
     expect(detail).toEqual({
       id: 'venue-1',
@@ -62,11 +65,13 @@ describe('serialization de canchas (SCRUM-16, AC-09 — tokens exactos)', () => 
       lat: -31.4,
       lng: -64.18,
       comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
+      price: null, // SCRUM-222
       archived: false,
       createdAt: '2026-10-20T10:00:00.000Z',
       updatedAt: '2026-10-20T11:00:00.000Z',
-      owner: { id: 'user-1', email: 'owner@fenix.app', nombre: 'Dueño Cancha' },
+      owner: { id: 'user-1', nombre: 'Dueño Cancha' },
     });
+    expect(JSON.stringify(detail)).not.toMatch(/email|passwordHash|owner@fenix\.app/);
   });
 
   it('toVenueDetail: owner ausente (inconsistencia de datos) → 500 ApiError defensivo', () => {

@@ -49,7 +49,7 @@ export async function resetDatabase(): Promise<void> {
   }
   await prisma.$executeRawUnsafe(
     // SCRUM-45: "comunas" es catálogo (lo carga la migración) y NO se trunca.
-    'TRUNCATE TABLE "user_comunas", "team_comunas", "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "post_cheers", "post_comments", "posts", "user_comunas", "team_comunas", "match_teams", "matches", "venues", "TeamMember", "Team", "users" RESTART IDENTITY CASCADE',
   );
 }
 
@@ -102,18 +102,40 @@ export async function seedWorld(): Promise<IntWorld> {
   };
 }
 
+/**
+ * SCRUM-18: la exclusion constraint `matches_venue_no_overlap` impide dos
+ * CONFIRMADOS solapados en la misma cancha. Para que los tests que no fijan
+ * `startAt` no choquen entre sí al confirmar, cada `insertMatch` sin fecha
+ * explícita recibe su propio bloque de 1 h (separados 2 h, desde 2032-01-01, una
+ * fecha que ningún test usa de forma explícita).
+ */
+const DEFAULT_SLOT_BASE_MS = Date.parse('2032-01-01T12:00:00.000Z');
+let defaultSlotSeq = 0;
+function nextDefaultSlot(): Date {
+  const slot = new Date(DEFAULT_SLOT_BASE_MS + defaultSlotSeq * 2 * 3600_000);
+  defaultSlotSeq += 1;
+  return slot;
+}
+
 /** Inserta un partido con lados (o legado si `legacy`) directo en la base. */
 export async function insertMatch(
   world: IntWorld,
-  options: { status?: string; startAt?: Date; rivalTeamId?: string; legacy?: boolean } = {},
+  options: {
+    status?: string;
+    startAt?: Date;
+    endAt?: Date;
+    venueId?: string;
+    rivalTeamId?: string;
+    legacy?: boolean;
+  } = {},
 ): Promise<string> {
-  const startAt = options.startAt ?? new Date('2030-01-15T18:00:00.000Z');
+  const startAt = options.startAt ?? nextDefaultSlot();
   const match = await prisma.match.create({
     data: {
       sport: 'futbol',
-      venueId: world.venueId,
+      venueId: options.venueId ?? world.venueId,
       startAt,
-      endAt: new Date(startAt.getTime() + 3600_000),
+      endAt: options.endAt ?? new Date(startAt.getTime() + 3600_000),
       status: options.status ?? 'propuesto',
       ownerId: world.proposer.id,
     },

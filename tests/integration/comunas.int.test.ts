@@ -10,7 +10,7 @@ import {
   resetDatabase,
   type IntUser,
 } from './helpers/db';
-import { venueComunaMigration } from './helpers/migrations';
+import { muroPostsMigration, venueComunaMigration } from './helpers/migrations';
 
 /**
  * SCRUM-45 (SCRUM-41 · A) contra PostgreSQL 17 REAL:
@@ -93,7 +93,7 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
 
   it('FKs: CASCADE desde users/Team, RESTRICT desde comunas', async () => {
     const fks = await prisma.$queryRaw<{ conname: string; confdeltype: string }[]>`
-      SELECT conname, confdeltype FROM pg_constraint
+      SELECT conname, confdeltype::text AS confdeltype FROM pg_constraint
       WHERE contype = 'f' AND conrelid IN ('"user_comunas"'::regclass, '"team_comunas"'::regclass)
       ORDER BY conname`;
     expect(fks).toEqual([
@@ -127,8 +127,14 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
           const [{ db }] = await tx.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`;
           expect(db).toBe('fenix_test');
 
-          // DOWN en orden inverso: primero venue_comuna (SCRUM-47), que depende
-          // de "comunas" por FK; al final se re-aplica su UP.
+          // DOWN en orden inverso: primero muro_posts (SCRUM-170) y venue_comuna
+          // (SCRUM-47), que dependen de "comunas" por FK; al final se re-aplican sus UP.
+          // SCRUM-195: "notifications" depende por FK de "posts" y "post_comments": su DOWN va primero
+          // (encabezado de 20261116214549_notifications). No se re-aplica: la transacción hace rollback.
+          await tx.$executeRawUnsafe('DROP TABLE "notifications"');
+          const muro = muroPostsMigration();
+          expect(muro.down).toEqual(['DROP TABLE "post_cheers"', 'DROP TABLE "post_comments"', 'DROP TABLE "posts"']);
+          for (const stmt of muro.down) await tx.$executeRawUnsafe(stmt);
           const later = venueComunaMigration();
           for (const stmt of later.down) await tx.$executeRawUnsafe(stmt);
           for (const stmt of down) await tx.$executeRawUnsafe(stmt);
@@ -141,6 +147,8 @@ describeIntegration('Migración add_comunas (SCRUM-45, AC-A1, Postgres real)', (
           expect(await countRows(tx, 'comunas')).toBe(52);
           expect(await countRows(tx, 'user_comunas')).toBe(0); // el DOWN pierde las elegidas
           for (const stmt of later.up) await tx.$executeRawUnsafe(stmt);
+          for (const stmt of muro.up) await tx.$executeRawUnsafe(stmt);
+          expect(await tableExists(tx, 'posts')).toBe(true);
 
           throw ROLLBACK;
         },

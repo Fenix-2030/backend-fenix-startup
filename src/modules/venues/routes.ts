@@ -2,12 +2,15 @@ import { Router, type Request, type Response } from 'express';
 import { INVALID_SESSION_MESSAGE, requireAuth } from '../../middleware/requireAuth';
 import { ApiError } from '../../utils/httpError';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { clock } from '../../utils/clock';
+import { parseIdParam } from '../../utils/validation';
 import { VenuesService } from './service';
 import {
   QUERY_INVALID_MESSAGE,
   VENUE_INVALID_MESSAGE,
   validateCreateVenue,
   validateListVenuesQuery,
+  validateOccupancyQuery,
   validateUpdateVenue,
 } from './validation';
 
@@ -29,10 +32,7 @@ function authenticatedUserId(req: Request): string {
 }
 
 function parseVenueId(raw: string): string {
-  if (!VENUE_ID_PATTERN.test(raw)) {
-    throw new ApiError(400, INVALID_VENUE_ID_MESSAGE);
-  }
-  return raw;
+  return parseIdParam(raw, VENUE_ID_PATTERN, INVALID_VENUE_ID_MESSAGE);
 }
 
 /**
@@ -74,6 +74,18 @@ export function venuesRouter(options: VenuesRouterOptions): Router {
     const venueId = parseVenueId(req.params.venueId);
     const detail = await service.getDetail(authenticatedUserId(req), venueId);
     res.status(200).json({ status: 'success', data: detail });
+  }));
+
+  // 3b. GET /venues/:venueId/occupancy?from&days (SCRUM-24) — bloques
+  //     confirmados de la cancha en la ventana, sin PII → 200 VenueOccupancy
+  router.get('/:venueId/occupancy', asyncHandler(async (req: Request, res: Response) => {
+    const venueId = parseVenueId(req.params.venueId);
+    const { errors, value } = validateOccupancyQuery(req.query, clock.now());
+    if (value === null) {
+      throw new ApiError(400, QUERY_INVALID_MESSAGE, errors);
+    }
+    const occupancy = await service.getOccupancy(authenticatedUserId(req), venueId, value);
+    res.status(200).json({ status: 'success', data: occupancy });
   }));
 
   // 4. PATCH /venues/:venueId — editar (solo owner) → 200 VenueDetail

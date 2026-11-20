@@ -9,10 +9,18 @@ import {
   type ProposalActors,
   type ProposalScenario,
   type TestUser,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import { __resetMockPrisma, __seedTeamMember } from '../../helpers/prismaMock';
 
 describe('GET /api/matches/:matchId (SCRUM-17 AC-04 + viewer SCRUM-39 AC-19)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;
@@ -36,7 +44,22 @@ describe('GET /api/matches/:matchId (SCRUM-17 AC-04 + viewer SCRUM-39 AC-19)', (
     expect(res.body.status).toBe('success');
     const match = res.body.data;
     expect(Object.keys(match).sort()).toEqual(
-      ['createdAt', 'endAt', 'id', 'owner', 'ownerId', 'sport', 'startAt', 'status', 'teams', 'updatedAt', 'venue', 'viewer'].sort(),
+      [
+        'cancellation',
+        'closure',
+        'createdAt',
+        'endAt',
+        'id',
+        'owner',
+        'ownerId',
+        'sport',
+        'startAt',
+        'status',
+        'teams',
+        'updatedAt',
+        'venue',
+        'viewer',
+      ].sort(),
     );
     expect(match.teams.map((t: { side: string }) => t.side)).toEqual(['proponente', 'rival']);
   });

@@ -10,6 +10,7 @@ import {
   type ProposalActors,
   type ProposalScenario,
   type TestUser,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -24,6 +25,13 @@ type Action = 'accept' | 'reject';
 const TARGET: Record<Action, string> = { accept: 'confirmado', reject: 'rechazado' };
 
 describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (SCRUM-39, AC-08..AC-11)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;
@@ -51,7 +59,8 @@ describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (
       myTeamSide: 'rival',
       canAccept: false,
       canReject: false,
-      canCancel: false,
+      // SCRUM-19: el capitán rival cancela un confirmado antes del inicio.
+      canCancel: true,
     });
 
     const get = await request(app)
@@ -88,6 +97,7 @@ describe('POST /api/matches/:id/accept|reject — respuesta del capitán rival (
         where: {
           id: match.id,
           status: 'propuesto',
+          startAt: { gt: expect.any(Date) },
           ownerId: { not: actors.rivalCaptain.id },
           teams: {
             some: { side: 'rival', team: { members: { some: { userId: actors.rivalCaptain.id, role: 'capitan' } } } },

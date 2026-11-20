@@ -1,11 +1,15 @@
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/httpError';
+import { addCalendarDays, formatCalendarDate, startOfSantiagoDay } from '../../utils/santiagoDate';
 import { resolveComunas } from '../comunas/service';
+import { containsOffensiveContent } from '../posts/profanity';
 import {
   toVenueDetail,
   toVenueForTeamSummary,
+  toVenueOccupancy,
   toVenueSummary,
   type VenueDetailView,
+  type VenueOccupancyView,
   type VenueForTeamSummaryView,
   type VenueRow,
   type VenueSummaryView,
@@ -13,17 +17,28 @@ import {
 import { findTeamVenuePage } from './teamOrderQuery';
 import {
   COMUNA_ID_FIELD,
+  LAT_LNG_TOGETHER_ERROR,
   QUERY_INVALID_MESSAGE,
   VENUE_INVALID_MESSAGE,
   type CreateVenueInput,
   type ListVenuesQuery,
+  type OccupancyQuery,
   type UpdateVenueInput,
+  type VenuePriceInput,
 } from './validation';
 
 const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
 const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acción';
 const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
+const VENUE_CHANGED_MESSAGE = 'La cancha cambió, intenta de nuevo';
 const TEAM_NOT_FOUND_MESSAGE = 'Equipo no encontrado';
+/** SCRUM-222: mismo código que el muro (contrato §2); va en `errors[0].code`. */
+export const OFFENSIVE_CONTENT_CODE = 'OFFENSIVE_CONTENT';
+export const PRICE_NOTE_OFFENSIVE_MESSAGE = 'Ese detalle no se puede publicar. Escríbelo con respeto, sin insultos.';
+export const PRICE_NOTE_FIELD = 'price.note';
+
+/** SCRUM-24: tope defensivo de bloques (la ventana de ≤ 14 días acota el volumen). */
+export const OCCUPANCY_MAX_BLOCKS = 500;
 
 /** Toda lectura que se serializa trae la comuna (SCRUM-47). */
 const WITH_COMUNA = { comuna: true } as const;
@@ -47,6 +62,36 @@ export function normalizeCity(value: string): string {
   return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
 
+/**
+ * SCRUM-222: el detalle del precio pasa por el MISMO filtro de contenido ofensivo
+ * que las publicaciones del muro (posts/profanity). 422 OFFENSIVE_CONTENT, sin
+ * decir qué palabra gatilló el bloqueo. Es una función pura del body: se evalúa
+ * antes de leer la cancha, como en el muro (400 → 422 → autorización).
+ */
+function assertPriceNoteNotOffensive(price: VenuePriceInput | null | undefined): void {
+  if (price && price.note !== null && containsOffensiveContent(price.note)) {
+    throw new ApiError(422, PRICE_NOTE_OFFENSIVE_MESSAGE, [
+      { field: PRICE_NOTE_FIELD, code: OFFENSIVE_CONTENT_CODE, message: PRICE_NOTE_OFFENSIVE_MESSAGE },
+    ]);
+  }
+}
+
+/**
+ * SCRUM-222: `price` del body → las 3 columnas, SIEMPRE juntas (objeto = reemplaza
+ * el precio completo; null = las 3 en NULL). Al ir en un solo INSERT/UPDATE, dos
+ * ediciones concurrentes no pueden dejar una mezcla que viole "venues_price_check".
+ */
+function priceColumns(price: VenuePriceInput | null): {
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
+} {
+  if (price === null) {
+    return { pricePerHour: null, priceFormat: null, priceNote: null };
+  }
+  return { pricePerHour: price.perHour, priceFormat: price.format, priceNote: price.note };
+}
+
 /** 400 `errors[{ field: 'comunaId', message: 'Comuna inválida: <id>' }]` si no está en el catálogo. */
 async function assertComunaExists(comunaId: string, invalidMessage: string): Promise<void> {
   await resolveComunas(prisma, [comunaId], invalidMessage, COMUNA_ID_FIELD);
@@ -62,10 +107,20 @@ async function assertComunaExists(comunaId: string, invalidMessage: string): Pro
  * - Soft-delete: DELETE marca archived=true, nunca borra la fila.
  * - SCRUM-47: la comuna debe existir en el catálogo (400 'Comuna inválida: <id>'
  *   en el campo `comunaId`), verificado ANTES de escribir.
+ * - SCRUM-222: el precio lo pone, cambia y quita solo el dueño (mismas reglas que
+ *   el resto de la edición); cualquiera que ve la cancha ve su precio.
  */
+/**
+ * SCRUM-33 (6): del dueño solo se leen los campos que se serializan; nunca se
+ * carga `passwordHash` ni otros datos de la cuenta en memoria.
+ * SCRUM-94: tampoco el `email` (no se serializa a terceros).
+ */
+const OWNER_SELECT = { id: true, nombre: true } as const;
+
 export class VenuesService {
   /** Crea la cancha con ownerId = usuario autenticado y devuelve el detalle. */
   async create(input: CreateVenueInput, userId: string): Promise<VenueDetailView> {
+    assertPriceNoteNotOffensive(input.price);
     await assertComunaExists(input.comunaId, VENUE_INVALID_MESSAGE);
     const created = await prisma.venue.create({
       data: {
@@ -78,6 +133,7 @@ export class VenuesService {
         photos: input.photos,
         comunaId: input.comunaId,
         ownerId: userId,
+        ...priceColumns(input.price),
       },
     });
     return this.getDetail(userId, created.id);
@@ -182,32 +238,110 @@ export class VenuesService {
     if (!venue || (venue.archived && venue.ownerId !== userId)) {
       throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
     }
-    const owner = await prisma.user.findUnique({ where: { id: venue.ownerId } });
+    const owner = await prisma.user.findUnique({ where: { id: venue.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(venue, owner);
   }
 
-  /** Edición parcial (solo owner). Cancha archivada → 409. */
+  /**
+   * SCRUM-24: ocupación de una cancha visible (mismo criterio que el detalle:
+   * archivada solo para su dueño, si no 404 plano). Ventana
+   * [inicio del día local `from`, inicio del día local `from + days`) en
+   * America/Santiago, DST-safe. Solo partidos `confirmado` que se cruzan con
+   * la ventana (sin recortarlos), filtrados y ordenados en SQL con el índice
+   * (venueId, startAt). Dos consultas: cancha y bloques.
+   */
+  async getOccupancy(userId: string, venueId: string, query: OccupancyQuery): Promise<VenueOccupancyView> {
+    const venue = await prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { id: true, ownerId: true, archived: true },
+    });
+    if (!venue || (venue.archived && venue.ownerId !== userId)) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    const windowStart = startOfSantiagoDay(query.from);
+    const windowEnd = startOfSantiagoDay(addCalendarDays(query.from, query.days));
+    const rows = await prisma.match.findMany({
+      where: {
+        venueId,
+        status: 'confirmado',
+        startAt: { lt: windowEnd },
+        endAt: { gt: windowStart },
+      },
+      orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+      select: { startAt: true, endAt: true },
+      take: OCCUPANCY_MAX_BLOCKS,
+    });
+    return toVenueOccupancy(venueId, formatCalendarDate(query.from), query.days, rows);
+  }
+
+  /**
+   * Edición parcial (solo owner). Cancha archivada → 409.
+   * SCRUM-222: `price` (objeto o null) se traduce a sus 3 columnas y viaja en el
+   * MISMO `updateMany` condicional (dueño y no archivada) que el resto de los campos.
+   */
   async update(userId: string, venueId: string, patch: UpdateVenueInput): Promise<VenueDetailView> {
-    const venue = await this.findOwned(userId, venueId);
+    assertPriceNoteNotOffensive(patch.price);
+    const { price, ...fields } = patch;
+    const data = price === undefined ? fields : { ...fields, ...priceColumns(price) };
+    let venue = await this.findOwned(userId, venueId);
     if (venue.archived) {
       throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
     }
     if (patch.comunaId !== undefined) {
       await assertComunaExists(patch.comunaId, VENUE_INVALID_MESSAGE);
     }
-    const updated = await prisma.venue.update({ where: { id: venueId }, data: patch, include: WITH_COMUNA });
-    const owner = await prisma.user.findUnique({ where: { id: updated.ownerId } });
+    // SCRUM-102: si el body toca lat/lng, el par RESULTANTE (body + estado
+    // actual) debe ser ambos números o ambos null (misma regla que el POST).
+    const touchesCoords = patch.lat !== undefined || patch.lng !== undefined;
+    for (let attempt = 1; ; attempt += 1) {
+      if (touchesCoords) {
+        assertResultingLatLngPair(patch, venue);
+      }
+      // SCRUM-33 (3): escritura condicional. Si un DELETE concurrente archivó la
+      // cancha entre la lectura y esta escritura, no se edita una cancha
+      // archivada: count 0 → el mismo 409 que si ya estuviera archivada al leer.
+      // SCRUM-102: con lat/lng en el body, además condiciona sobre el par leído
+      // (sin TOCTOU: un PATCH concurrente no puede dejar un par mixto).
+      const { count } = await prisma.venue.updateMany({
+        where: touchesCoords
+          ? { id: venueId, ownerId: userId, archived: false, lat: venue.lat, lng: venue.lng }
+          : { id: venueId, ownerId: userId, archived: false },
+        data,
+      });
+      if (count === 1) {
+        break;
+      }
+      if (!touchesCoords) {
+        throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+      }
+      // Se relee: archivada → 409; si cambió el par, se reevalúa UNA vez.
+      venue = await this.findOwned(userId, venueId);
+      if (venue.archived) {
+        throw new ApiError(409, VENUE_ARCHIVED_MESSAGE);
+      }
+      if (attempt >= 2) {
+        throw new ApiError(409, VENUE_CHANGED_MESSAGE);
+      }
+    }
+    const updated = await prisma.venue.findUnique({ where: { id: venueId }, include: WITH_COMUNA });
+    if (!updated) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    const owner = await prisma.user.findUnique({ where: { id: updated.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(updated, owner);
   }
 
   /**
    * SOFT-DELETE idempotente: marca archived=true si no lo estaba (la fila y
    * las fotos se conservan — prohibido hard-delete). Repetir → mismo 204.
+   * SCRUM-108 (AC-5): la escritura también condiciona por dueño en la base
+   * (`updateMany` con `ownerId`), igual que el PATCH; count 0 (otra request ya
+   * la archivó) sigue siendo 204.
    */
   async archive(userId: string, venueId: string): Promise<void> {
     const venue = await this.findOwned(userId, venueId);
     if (!venue.archived) {
-      await prisma.venue.update({ where: { id: venueId }, data: { archived: true } });
+      await prisma.venue.updateMany({ where: { id: venueId, ownerId: userId }, data: { archived: true } });
     }
   }
 
@@ -227,5 +361,21 @@ export class VenuesService {
       throw new ApiError(403, NOT_OWNER_MESSAGE);
     }
     return venue;
+  }
+}
+
+/**
+ * SCRUM-102: par lat/lng resultante = (lat del body si viene, si no el actual;
+ * ídem lng). Mixto (uno null y el otro número) → 400 `latLng`, mismo campo y
+ * mensaje que el POST. Un par legado mixto solo se rechaza si el body toca lat/lng.
+ */
+function assertResultingLatLngPair(
+  patch: UpdateVenueInput,
+  current: { lat: number | null; lng: number | null },
+): void {
+  const lat = patch.lat !== undefined ? patch.lat : current.lat;
+  const lng = patch.lng !== undefined ? patch.lng : current.lng;
+  if ((lat === null) !== (lng === null)) {
+    throw new ApiError(400, VENUE_INVALID_MESSAGE, [{ field: 'latLng', message: LAT_LNG_TOGETHER_ERROR }]);
   }
 }

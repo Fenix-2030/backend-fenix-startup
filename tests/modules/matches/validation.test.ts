@@ -1,11 +1,17 @@
 import {
+  END_AT_ERROR,
+  FROM_QUERY_ERROR,
+  LIST_MATCHES_QUERY_PARAMS,
   MATCH_STATUSES,
+  START_AT_ERROR,
   validateCreateMatch,
   validateListMatchesQuery,
 } from '../../../src/modules/matches/validation';
 import * as validationModule from '../../../src/modules/matches/validation';
+import { clock } from '../../../src/utils/clock';
 
-const NOW = new Date('2026-10-20T12:00:00.000Z');
+// SCRUM-93: < 365 d antes de VALID_START (horizonte de startAt al crear).
+const NOW = new Date('2029-10-20T12:00:00.000Z');
 const VALID_START = '2030-01-15T18:00:00.000Z';
 const VALID_END = '2030-01-15T19:00:00.000Z';
 
@@ -37,8 +43,16 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
     });
   });
 
-  it('usa el reloj real por default', () => {
-    expect(validateCreateMatch(VALID_BODY).value).not.toBeNull();
+  it('usa clock.now() por default (SCRUM-93: reloj inyectable)', () => {
+    const spy = jest.spyOn(clock, 'now').mockReturnValue(NOW);
+    try {
+      expect(validateCreateMatch(VALID_BODY).value).not.toBeNull();
+      // Un año y un día después del NOW, VALID_START ya quedó en el pasado.
+      spy.mockReturnValue(new Date('2030-10-21T12:00:00.000Z'));
+      expect(validateCreateMatch(VALID_BODY).errors).toEqual([{ field: 'startAt', message: START_AT_ERROR }]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('acepta offset numérico de ISO 8601 (no solo Z)', () => {
@@ -52,7 +66,7 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
 
   it('rechaza startAt exactamente en `now` (estrictamente futuro)', () => {
     const { errors, value } = validateCreateMatch(
-      { ...VALID_BODY, startAt: '2026-10-20T12:00:00.000Z', endAt: '2026-10-20T13:00:00.000Z' },
+      { ...VALID_BODY, startAt: '2029-10-20T12:00:00.000Z', endAt: '2029-10-20T13:00:00.000Z' },
       NOW,
     );
 
@@ -72,6 +86,54 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
 
     expect(value).toBeNull();
     expect(fields(errors)).toContain('startAt');
+  });
+
+  describe('fechas inexistentes sin rollover de JS (SCRUM-90)', () => {
+    it.each([
+      { desc: '30-feb', raw: '2030-02-30T19:00:00.000Z' },
+      { desc: '31-abr', raw: '2030-04-31T19:00:00.000Z' },
+      { desc: '29-feb de año no bisiesto (2031)', raw: '2031-02-29T19:00:00.000Z' },
+      { desc: 'hora 24:30', raw: '2030-01-15T24:30:00.000Z' },
+      { desc: 'hora 24:00 (rollover al día siguiente)', raw: '2030-01-15T24:00:00.000Z' },
+      { desc: '30-feb con offset numérico', raw: '2030-02-30T19:00:00-03:00' },
+      { desc: '31-abr con offset positivo', raw: '2030-04-31T01:00:00+05:30' },
+    ])('rechaza startAt $desc con el mismo error de formato', ({ raw }) => {
+      const { errors, value } = validateCreateMatch(
+        { ...VALID_BODY, startAt: raw, endAt: '2030-06-01T19:00:00.000Z' },
+        NOW,
+      );
+
+      expect(value).toBeNull();
+      expect(errors).toEqual([{ field: 'startAt', message: START_AT_ERROR }]);
+    });
+
+    it.each([
+      { desc: '30-feb', raw: '2030-02-30T20:00:00.000Z' },
+      { desc: '31-abr', raw: '2030-04-31T20:00:00.000Z' },
+      { desc: '29-feb de año no bisiesto (2031)', raw: '2031-02-29T20:00:00.000Z' },
+      { desc: 'hora 24:30', raw: '2030-01-15T24:30:00.000Z' },
+      { desc: 'hora 24:00 (rollover al día siguiente)', raw: '2030-01-15T24:00:00.000Z' },
+    ])('rechaza endAt $desc con el mismo error de formato', ({ raw }) => {
+      const { errors, value } = validateCreateMatch({ ...VALID_BODY, endAt: raw }, NOW);
+
+      expect(value).toBeNull();
+      expect(errors).toEqual([{ field: 'endAt', message: END_AT_ERROR }]);
+    });
+
+    it.each([
+      { desc: '29-feb de año bisiesto (2032)', start: '2032-02-29T19:00:00.000Z', end: '2032-02-29T20:30:00.000Z' },
+      { desc: '31-dic 23:30', start: '2030-12-31T23:30:00.000Z', end: '2031-01-01T00:30:00.000Z' },
+      { desc: 'offset que cruza el día en UTC', start: '2030-02-28T22:00:00-03:00', end: '2030-02-28T23:00:00-03:00' },
+      { desc: 'offset positivo que retrocede el día en UTC', start: '2030-03-01T01:00:00+05:30', end: '2030-03-01T02:00:00+05:30' },
+    ])('acepta la fecha límite válida $desc sin alterarla', ({ start, end }) => {
+      // SCRUM-93: `now` a 30 días del partido, dentro del horizonte de 365 d.
+      const now = new Date(Date.parse(start) - 30 * 86_400_000);
+      const { errors, value } = validateCreateMatch({ ...VALID_BODY, startAt: start, endAt: end }, now);
+
+      expect(errors).toEqual([]);
+      expect(value?.startAt.getTime()).toBe(new Date(start).getTime());
+      expect(value?.endAt.getTime()).toBe(new Date(end).getTime());
+    });
   });
 
   it.each([
@@ -180,6 +242,54 @@ describe('validateListMatchesQuery (SCRUM-39, AC-17)', () => {
   it('acumula errores de varios params', () => {
     const { errors } = validateListMatchesQuery({ scope: 'x', status: 'y', limit: '0', offset: '-1' });
     expect(fields(errors)).toEqual(['scope', 'status', 'limit', 'offset']);
+  });
+
+  describe('from (SCRUM-175)', () => {
+    it('sin from → la clave no existe en el value (retrocompatible)', () => {
+      expect('from' in (validateListMatchesQuery({}).value ?? {})).toBe(false);
+    });
+
+    it.each([
+      ['2026-11-13T10:00:00Z', '2026-11-13T10:00:00.000Z'],
+      ['2026-11-13T10:00:00.500Z', '2026-11-13T10:00:00.500Z'],
+      ['2026-11-13T07:00:00-03:00', '2026-11-13T10:00:00.000Z'],
+      ['2020-01-01T00:00:00+00:00', '2020-01-01T00:00:00.000Z'],
+    ])('acepta from=%s (puede ser pasado)', (raw, iso) => {
+      const { errors, value } = validateListMatchesQuery({ from: raw });
+      expect(errors).toEqual([]);
+      expect(value?.from?.toISOString()).toBe(iso);
+    });
+
+    it.each([
+      '2026-02-30T10:00:00Z',
+      '2026-11-13T24:00:00Z',
+      'ayer',
+      '2026-11-13T10:00Z',
+      '2026-11-13',
+      '2026-11-13T10:00:00',
+      '',
+    ])('rechaza from=%j con FROM_QUERY_ERROR', (raw) => {
+      expect(validateListMatchesQuery({ from: raw })).toEqual({
+        errors: [{ field: 'from', message: FROM_QUERY_ERROR }],
+        value: null,
+      });
+    });
+
+    it('el mensaje del contrato es exacto', () => {
+      expect(FROM_QUERY_ERROR).toBe('from debe ser una fecha ISO 8601');
+    });
+
+    it('repetido o anidado → 400 en from por rejectUnknownQuery', () => {
+      for (const from of [['a', 'b'], { x: '1' }]) {
+        const { errors, value } = validateListMatchesQuery({ from });
+        expect(value).toBeNull();
+        expect(fields(errors)).toEqual(['from']);
+      }
+    });
+
+    it('LIST_MATCHES_QUERY_PARAMS incluye from', () => {
+      expect(LIST_MATCHES_QUERY_PARAMS).toContain('from');
+    });
   });
 
   it('la validación de update (PATCH) fue eliminada (AC-12)', () => {

@@ -9,6 +9,7 @@ import {
   type ProposalActors,
   type ProposalScenario,
   type TestUser,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -26,6 +27,10 @@ const TARGET: Record<Action, string> = { accept: 'confirmado', reject: 'rechazad
 
 /** Endurecimiento de partidos (SCRUM-42, match-path). */
 describe('SCRUM-42: endurecimiento de partidos', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;

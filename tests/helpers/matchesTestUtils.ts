@@ -9,6 +9,7 @@ import {
   __seedVenue,
   type StoredMatch,
 } from './prismaMock';
+import { clock } from '../../src/utils/clock';
 
 export { bearer, createTestApp, seedUser };
 export type { TestUser };
@@ -16,6 +17,17 @@ export type { TestUser };
 /** Fechas lejanas: los ACs piden `startAt` en el futuro (regla dependiente del reloj). */
 export const FUTURE_START = '2030-01-15T18:00:00.000Z';
 export const FUTURE_END = '2030-01-15T19:00:00.000Z';
+
+/**
+ * SCRUM-93: `startAt` ≤ now + 365 d al crear. Las suites que proponen por API
+ * con las fechas fijas de arriba congelan `clock.now()` en este instante
+ * (< 365 d antes de FUTURE_START); restaurar con `jest.restoreAllMocks()`.
+ */
+export const MATCHES_TEST_NOW = new Date('2029-10-20T12:00:00.000Z');
+
+export function freezeMatchesClock(at: Date = MATCHES_TEST_NOW): jest.SpyInstance<Date, []> {
+  return jest.spyOn(clock, 'now').mockReturnValue(at);
+}
 
 /** Equipos y cancha de una propuesta A (proponente) → B (rival). */
 export interface ProposalScenario {

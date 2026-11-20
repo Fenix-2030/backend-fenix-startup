@@ -10,6 +10,7 @@ import {
   type IntUser,
   type IntWorld,
 } from './helpers/db';
+import { clock } from '../../src/utils/clock';
 
 interface Summary {
   id: string;
@@ -51,6 +52,10 @@ describeIntegration('Listado y bandeja contra Postgres real (SCRUM-39, AC-16..AC
       ],
     });
     inbox = { early, late, confirmed, toC, foreign: foreignMatch.id };
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -102,6 +107,8 @@ describeIntegration('Listado y bandeja contra Postgres real (SCRUM-39, AC-16..AC
   });
 
   it('AC-01 end-to-end: POST persiste side proponente/rival en Postgres', async () => {
+    // SCRUM-93: startAt ≤ now + 365 d al proponer; la fecha fija de 2031 requiere un reloj fijo.
+    jest.spyOn(clock, 'now').mockReturnValue(new Date('2030-06-01T12:00:00.000Z'));
     const res = await request(app)
       .post('/api/matches')
       .set('Authorization', bearerFor(world.proposer))

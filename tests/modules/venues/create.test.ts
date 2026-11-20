@@ -44,7 +44,7 @@ describe('POST /api/venues (SCRUM-16, AC-01/AC-02)', () => {
     expect(venue.archived).toBe(false);
     expect(venue.createdAt).toEqual(expect.any(String));
     expect(venue.updatedAt).toEqual(expect.any(String));
-    expect(venue.owner).toEqual({ id: owner.id, email: owner.email, nombre: owner.nombre });
+    expect(venue.owner).toEqual({ id: owner.id, nombre: owner.nombre });
   });
 
   it('AC-01: sin lat/lng ni photos crea con lat/lng null y photos []', async () => {

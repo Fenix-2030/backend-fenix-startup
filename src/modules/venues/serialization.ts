@@ -6,13 +6,24 @@ import { toComunaView, type ComunaRow, type ComunaView } from '../comunas/serial
  * en SCRUM-16:
  *   VenueSummary: { id, name, sports: SportToken[], city, address, photos: string[], lat, lng, createdAt }
  *   VenueDetail:  { id, name, sports, city, address, photos, lat, lng, archived, createdAt, updatedAt,
- *                   owner: { id, email, nombre } }
+ *                   owner: { id, nombre } }
  * SCRUM-47: ambos suman `comuna: ComunaView | null` (null = cancha previa a
  * la migración, sin comuna asignada) y, SOLO en el listado con `forTeamId`,
  * VenueSummary suma `inTeamComunas: boolean` (sin forTeamId la clave se omite).
  * lat/lng se serializan como number|null. El campo de BD `User.nombre` se
  * serializa como `nombre` (a diferencia de teams, que lo mapea a `name`).
+ * SCRUM-94: el owner NO expone `email` (PII de un tercero, §4.2.4); la
+ * autorización de edición se resuelve en el servidor por `ownerId`.
+ * SCRUM-222 (contrato de gestión deportiva §2): resumen, resumen por equipo y
+ * detalle suman `price: { perHour, format, note } | null` (null = sin precio).
  */
+/** SCRUM-222: precio publicado por el dueño. `perHour` en CLP enteros. */
+export interface VenuePriceView {
+  perHour: number;
+  format: string | null;
+  note: string | null;
+}
+
 export interface VenueSummaryView {
   id: string;
   name: string;
@@ -23,6 +34,7 @@ export interface VenueSummaryView {
   lat: number | null;
   lng: number | null;
   comuna: ComunaView | null;
+  price: VenuePriceView | null;
   createdAt: string;
 }
 
@@ -33,7 +45,6 @@ export interface VenueForTeamSummaryView extends VenueSummaryView {
 
 export interface VenueOwnerView {
   id: string;
-  email: string;
   nombre: string;
 }
 
@@ -55,8 +66,30 @@ export interface VenueRow {
   archived: boolean;
   ownerId: string;
   comunaId: string | null;
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** SCRUM-222: columnas de precio de una fila de cancha (las 3 en null = sin precio). */
+export interface VenuePriceColumns {
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
+}
+
+/**
+ * SCRUM-222: precio de la cancha o `null` si no tiene. Manda `pricePerHour`: sin
+ * precio no se expone formato ni nota (el CHECK "venues_price_check" ya lo impide
+ * en la base; acá es allowlist, no se confía en la fila).
+ */
+export function toVenuePriceView(venue: VenuePriceColumns): VenuePriceView | null {
+  if (venue.pricePerHour === null) {
+    return null;
+  }
+  return { perHour: venue.pricePerHour, format: venue.priceFormat, note: venue.priceNote };
 }
 
 /** Fila con la comuna incluida (`include: { comuna: true }`): requerida para serializar. */
@@ -66,7 +99,6 @@ export interface VenueWithComunaRow extends VenueRow {
 
 export interface VenueOwnerRow {
   id: string;
-  email: string;
   nombre: string;
 }
 
@@ -95,6 +127,7 @@ export function toVenueSummary(venue: VenueWithComunaRow): VenueSummaryView {
     lat: venue.lat,
     lng: venue.lng,
     comuna: venueComuna(venue),
+    price: toVenuePriceView(venue),
     createdAt: venue.createdAt.toISOString(),
   };
 }
@@ -119,9 +152,40 @@ export function toVenueDetail(venue: VenueWithComunaRow, owner: VenueOwnerRow | 
     lat: venue.lat,
     lng: venue.lng,
     comuna: venueComuna(venue),
+    price: toVenuePriceView(venue),
     archived: venue.archived,
     createdAt: venue.createdAt.toISOString(),
     updatedAt: venue.updatedAt.toISOString(),
-    owner: { id: owner.id, email: owner.email, nombre: owner.nombre },
+    owner: { id: owner.id, nombre: owner.nombre },
+  };
+}
+
+/**
+ * SCRUM-24: ocupación de una cancha. Sin PII: cada bloque expone SOLO
+ * `startAt`/`endAt` (ISO UTC); nunca ids de partido, equipos ni usuarios.
+ */
+export interface OccupancyBlockView {
+  startAt: string;
+  endAt: string;
+}
+
+export interface VenueOccupancyView {
+  venueId: string;
+  from: string;
+  days: number;
+  blocks: OccupancyBlockView[];
+}
+
+export function toVenueOccupancy(
+  venueId: string,
+  from: string,
+  days: number,
+  rows: readonly { startAt: Date; endAt: Date }[],
+): VenueOccupancyView {
+  return {
+    venueId,
+    from,
+    days,
+    blocks: rows.map((row) => ({ startAt: row.startAt.toISOString(), endAt: row.endAt.toISOString() })),
   };
 }

@@ -16,6 +16,8 @@ module.exports = {
   testMatch: ['<rootDir>/tests/integration/**/*.int.test.ts'],
   globalSetup: '<rootDir>/tests/integration/helpers/globalSetup.cjs',
   setupFiles: ['<rootDir>/tests/integration/helpers/setupEnv.ts'],
+  // SCRUM-101: cierra el pool de Prisma al terminar cada archivo (evita handles abiertos).
+  setupFilesAfterEnv: ['<rootDir>/tests/integration/helpers/closePrisma.ts'],
   collectCoverage: false,
   testTimeout: 60000,
   maxWorkers: 1,

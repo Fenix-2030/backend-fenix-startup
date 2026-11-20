@@ -11,6 +11,7 @@ const app = createApp({
   jwtSecret: env.JWT_SECRET,
   trustProxy: env.TRUST_PROXY,
   googleVerifier: env.GOOGLE_CLIENT_ID ? createGoogleVerifier(env.GOOGLE_CLIENT_ID) : null,
+  appBaseUrl: env.APP_BASE_URL,
 });
 
 const server = app.listen(env.PORT, () => {

@@ -9,6 +9,7 @@ import {
   seedProposalWorld,
   type ProposalActors,
   type ProposalScenario,
+  freezeMatchesClock,
 } from '../../helpers/matchesTestUtils';
 import {
   __resetMockPrisma,
@@ -21,6 +22,13 @@ import {
 import { SELF_PROPOSAL_MESSAGE } from '../../../src/modules/matches/service';
 
 describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () => {
+  // SCRUM-93: startAt ≤ now + 365 d; las fechas fijas de 2030 requieren un reloj fijo.
+  beforeEach(() => {
+    freezeMatchesClock();
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   let app: ReturnType<typeof createTestApp>;
   let actors: ProposalActors;
   let scenario: ProposalScenario;
@@ -57,6 +65,10 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
       name: 'Cancha Central',
       address: 'Av. Siempre Viva 742',
       city: 'Córdoba',
+      // SCRUM-123: cancha sin comuna → null (campo aditivo).
+      comuna: null,
+      // SCRUM-222: cancha sin precio → null (campo aditivo).
+      price: null,
     });
     expect(match.teams).toEqual([
       { id: scenario.proposerTeamId, name: 'Los Pumas', sport: 'futbol', logoUrl: null, side: 'proponente' },
@@ -80,6 +92,22 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
       ]),
     );
     expect(__storedMatchTeams()).toHaveLength(2);
+  });
+
+  it.each([
+    { desc: '29-feb de año bisiesto (2032)', startAt: '2032-02-29T19:00:00.000Z', endAt: '2032-02-29T20:30:00.000Z' },
+    { desc: '31-dic 23:30', startAt: '2030-12-31T23:30:00.000Z', endAt: '2031-01-01T00:30:00.000Z' },
+  ])('SCRUM-90 AC-2: fecha límite válida $desc → 201 con la misma fecha', async ({ startAt, endAt }) => {
+    // SCRUM-93: reloj a 30 días del partido, dentro del horizonte de 365 d.
+    freezeMatchesClock(new Date(Date.parse(startAt) - 30 * 86_400_000));
+    const res = await request(app)
+      .post('/api/matches')
+      .set('Authorization', bearer(actors.proposer))
+      .send(proposalBody(scenario, { startAt, endAt }));
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.startAt).toBe(startAt);
+    expect(res.body.data.endAt).toBe(endAt);
   });
 
   it('AC-01: el proponente NO necesita ser miembro del rival', async () => {
@@ -147,6 +175,11 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     { desc: 'startAt en el pasado', build: (s) => proposalBody(s, { startAt: '2020-01-15T18:00:00.000Z' }), field: 'startAt' },
     { desc: 'startAt basura', build: (s) => proposalBody(s, { startAt: 'mañana' }), field: 'startAt' },
     { desc: 'endAt inválido', build: (s) => proposalBody(s, { endAt: 'no-es-fecha' }), field: 'endAt' },
+    { desc: 'startAt inexistente 30-feb (SCRUM-90)', build: (s) => proposalBody(s, { startAt: '2030-02-30T19:00:00.000Z', endAt: '2030-03-05T19:00:00.000Z' }), field: 'startAt' },
+    { desc: 'startAt inexistente 31-abr (SCRUM-90)', build: (s) => proposalBody(s, { startAt: '2030-04-31T19:00:00.000Z', endAt: '2030-05-05T19:00:00.000Z' }), field: 'startAt' },
+    { desc: 'startAt 29-feb de 2031, no bisiesto (SCRUM-90)', build: (s) => proposalBody(s, { startAt: '2031-02-29T19:00:00.000Z', endAt: '2031-03-05T19:00:00.000Z' }), field: 'startAt' },
+    { desc: 'startAt hora 24:30 (SCRUM-90)', build: (s) => proposalBody(s, { startAt: '2030-01-15T24:30:00.000Z', endAt: '2030-01-20T19:00:00.000Z' }), field: 'startAt' },
+    { desc: 'endAt inexistente 30-feb (SCRUM-90)', build: (s) => proposalBody(s, { startAt: '2030-02-28T19:00:00.000Z', endAt: '2030-02-30T19:00:00.000Z' }), field: 'endAt' },
     { desc: 'venueId malformado', build: (s) => proposalBody(s, { venueId: '../etc/passwd' }), field: 'venueId' },
   ];
 
@@ -294,7 +327,7 @@ describe('POST /api/matches — proponer partido (SCRUM-39, AC-01..AC-07)', () =
     expectNoRows();
   });
 
-  it('MVP documentado (SCRUM-24): dos propuestas superpuestas en la misma cancha → 201 ambas', async () => {
+  it('SCRUM-24 (R2): dos PROPUESTAS superpuestas en la misma cancha → 201 ambas (solo un confirmado ocupa)', async () => {
     await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
     await createMatchViaApi(app, actors.proposer, proposalBody(scenario));
     expect(__storedMatches()).toHaveLength(2);
