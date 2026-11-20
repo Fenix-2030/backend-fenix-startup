@@ -11,6 +11,7 @@ const TEAM: TeamRow = {
   id: 'team-1',
   name: 'Los Pumas',
   sport: 'futbol',
+  format: null,
   logoUrl: null,
   archived: false,
   createdAt: new Date('2026-10-20T10:00:00.000Z'),
@@ -27,11 +28,12 @@ const MEMBER: TeamMemberRow = {
 const COMUNAS = [{ id: 'nunoa', nombre: 'Ñuñoa' }];
 
 describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', () => {
-  it('TeamSummary: { id, name, sport, logoUrl, memberCount, myRole, createdAt, comunas }', () => {
+  it('TeamSummary: { id, name, sport, format, logoUrl, memberCount, myRole, createdAt, comunas }', () => {
     expect(toTeamSummary(TEAM, 3, 'capitan', COMUNAS)).toEqual({
       id: 'team-1',
       name: 'Los Pumas',
       sport: 'futbol',
+      format: null,
       logoUrl: null,
       memberCount: 3,
       myRole: 'capitan',
@@ -45,6 +47,7 @@ describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', 
       id: 'team-1',
       name: 'Los Pumas',
       sport: 'futbol',
+      format: null,
       logoUrl: null,
       archived: false,
       createdAt: '2026-10-20T10:00:00.000Z',
@@ -59,6 +62,14 @@ describe('teams/serialization (SCRUM-15 — shapes exactos del wire-contract)', 
       ],
       comunas: [],
     });
+  });
+
+  it('SCRUM-220: TeamSummary y TeamDetail llevan el `format` de la fila (token o null)', () => {
+    const f7: TeamRow = { ...TEAM, format: 'f7' };
+    expect(toTeamSummary(f7, 1, 'jugador', []).format).toBe('f7');
+    expect(toTeamDetail(f7, [MEMBER], [], { includeEmail: false }).format).toBe('f7');
+    expect(toTeamSummary(TEAM, 1, 'jugador', []).format).toBeNull();
+    expect(toTeamDetail(TEAM, [MEMBER], [], { includeEmail: false }).format).toBeNull();
   });
 
   it('MemberView: serializa User.nombre como `name` (campo wire del contrato)', () => {

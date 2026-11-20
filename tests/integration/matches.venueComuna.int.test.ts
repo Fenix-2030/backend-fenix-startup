@@ -101,6 +101,7 @@ describeIntegration('Partido: venue.comuna (SCRUM-123, Postgres real)', () => {
       address: 'Calle 2',
       city: 'Santiago',
       comuna: { id: comuna.id, nombre: comuna.nombre },
+      price: null, // SCRUM-222: cancha sin precio (campo aditivo)
     });
   });
 
@@ -116,6 +117,7 @@ describeIntegration('Partido: venue.comuna (SCRUM-123, Postgres real)', () => {
       address: 'Calle 1',
       city: 'Córdoba',
       comuna: null,
+      price: null, // SCRUM-222
     });
 
     const res = await list(world.proposer);

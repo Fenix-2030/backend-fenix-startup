@@ -82,6 +82,8 @@ export interface StoredTeam {
   id: string;
   name: string;
   sport: string;
+  /** SCRUM-220: "f5" | "f7" | "f11" | null. */
+  format: string | null;
   logoUrl: string | null;
   archived: boolean;
   createdAt: Date;
@@ -108,6 +110,10 @@ export interface StoredVenue {
   archived: boolean;
   ownerId: string;
   comunaId: string | null;
+  /** SCRUM-222: precio (las 3 en null = sin precio). */
+  pricePerHour: number | null;
+  priceFormat: string | null;
+  priceNote: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -507,7 +513,7 @@ interface MockClient {
   };
   team: {
     create(args: {
-      data: { name: string; sport: string; logoUrl?: string | null };
+      data: { name: string; sport: string; logoUrl?: string | null; format?: string | null };
     }): Promise<StoredTeam>;
     findUnique(args: { where: { id: string } }): Promise<StoredTeam | null>;
     update(args: { where: { id: string }; data: Partial<StoredTeam> }): Promise<StoredTeam>;
@@ -554,6 +560,9 @@ interface MockClient {
         photos?: string[];
         comunaId?: string | null;
         ownerId: string;
+        pricePerHour?: number | null;
+        priceFormat?: string | null;
+        priceNote?: string | null;
       };
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes>;
@@ -1181,7 +1190,7 @@ const prisma: MockClient = {
 
   team: {
     async create(args: {
-      data: { name: string; sport: string; logoUrl?: string | null };
+      data: { name: string; sport: string; logoUrl?: string | null; format?: string | null };
     }): Promise<StoredTeam> {
       teamCounter += 1;
       const createdAt = new Date(FIXED_CREATED_AT.getTime() + teamCounter * 1000);
@@ -1189,6 +1198,7 @@ const prisma: MockClient = {
         id: `mock-team-${teamCounter}`,
         name: args.data.name,
         sport: args.data.sport,
+        format: args.data.format ?? null,
         logoUrl: args.data.logoUrl ?? null,
         archived: false,
         createdAt,
@@ -1359,6 +1369,9 @@ const prisma: MockClient = {
         photos?: string[];
         comunaId?: string | null;
         ownerId: string;
+        pricePerHour?: number | null;
+        priceFormat?: string | null;
+        priceNote?: string | null;
       };
       include?: VenueIncludeArgs;
     }): Promise<VenueWithIncludes> {
@@ -1377,6 +1390,9 @@ const prisma: MockClient = {
         archived: false,
         ownerId: args.data.ownerId,
         comunaId: args.data.comunaId ?? null,
+        pricePerHour: args.data.pricePerHour ?? null,
+        priceFormat: args.data.priceFormat ?? null,
+        priceNote: args.data.priceNote ?? null,
         createdAt,
         updatedAt: createdAt,
       };
@@ -1947,6 +1963,7 @@ export function __seedTeam(
     id: overrides.id ?? `mock-team-${teamCounter}`,
     name: overrides.name,
     sport: overrides.sport,
+    format: overrides.format ?? null,
     logoUrl: overrides.logoUrl ?? null,
     archived: overrides.archived ?? false,
     createdAt,
@@ -1988,6 +2005,9 @@ export function __seedVenue(overrides: {
   archived?: boolean;
   ownerId: string;
   comunaId?: string | null;
+  pricePerHour?: number | null;
+  priceFormat?: string | null;
+  priceNote?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }): StoredVenue {
@@ -2006,6 +2026,9 @@ export function __seedVenue(overrides: {
     archived: overrides.archived ?? false,
     ownerId: overrides.ownerId,
     comunaId: overrides.comunaId ?? null,
+    pricePerHour: overrides.pricePerHour ?? null,
+    priceFormat: overrides.priceFormat ?? null,
+    priceNote: overrides.priceNote ?? null,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
   };

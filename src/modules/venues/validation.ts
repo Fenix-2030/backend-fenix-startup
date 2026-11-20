@@ -3,6 +3,7 @@ import type { FieldError } from '../../utils/httpError';
 import { asRecord, isHttpUrl, MAX_DATE_HORIZON_DAYS, type ValidationResult } from '../../utils/validation';
 import { SPORTS, type Sport } from '../teams/validation';
 import { COMUNA_ID_PATTERN, comunaInvalidMessage } from '../comunas/validation';
+import { UNKNOWN_FIELD_ERROR, validateText } from '../posts/validation';
 import {
   addCalendarDays,
   compareDates,
@@ -21,7 +22,24 @@ import { clock } from '../../utils/clock';
  * SCRUM-47: `comunaId` (slug del catálogo de comunas) es obligatorio en el
  * POST y editable (pero no anulable) en el PATCH. Acá se valida solo la FORMA;
  * que exista en el catálogo lo verifica el servicio (resolveComunas).
+ * SCRUM-222 (contrato de gestión deportiva §2): `price` opcional en POST y PATCH:
+ *   null (sin precio / quitar) u objeto { perHour, format?, note? }
+ *   perHour: entero CLP 1..1.000.000 · format: 'f5' | 'f7' | 'f11' | null
+ *   note: 1..80 caracteres tras trim, con la MISMA validación de texto del muro
+ *   (posts/validation.validateText). El objeto reemplaza el precio completo y es
+ *   estricto: una clave desconocida dentro de `price` → 400. El filtro de
+ *   contenido ofensivo (422) lo aplica el servicio.
  */
+/** SCRUM-222: formato de fútbol (token compartido del contrato; jugadores por lado). */
+export type PriceFormat = 'f5' | 'f7' | 'f11';
+export const PRICE_FORMATS: readonly PriceFormat[] = ['f5', 'f7', 'f11'];
+
+export interface VenuePriceInput {
+  perHour: number;
+  format: PriceFormat | null;
+  note: string | null;
+}
+
 export interface CreateVenueInput {
   name: string;
   sports: Sport[];
@@ -31,6 +49,8 @@ export interface CreateVenueInput {
   lng: number | null;
   photos: string[];
   comunaId: string;
+  /** SCRUM-222: null = sin precio (ausente o `null` en el body). */
+  price: VenuePriceInput | null;
 }
 
 export interface UpdateVenueInput {
@@ -42,6 +62,8 @@ export interface UpdateVenueInput {
   lng?: number | null;
   photos?: string[];
   comunaId?: string;
+  /** SCRUM-222: objeto = reemplaza el precio completo; null = lo quita; ausente = no lo toca. */
+  price?: VenuePriceInput | null;
 }
 
 /** SCRUM-24: query de GET /venues/:venueId/occupancy. `from` = fecha calendario en Chile. */
@@ -68,6 +90,10 @@ const ADDRESS_MAX_LENGTH = 200;
 const CITY_MAX_LENGTH = 100;
 const PHOTOS_MAX_COUNT = 5;
 const PHOTO_URL_MAX_LENGTH = 2048;
+export const PRICE_PER_HOUR_MIN = 1;
+export const PRICE_PER_HOUR_MAX = 1_000_000;
+export const PRICE_NOTE_MAX_LENGTH = 80;
+const PRICE_KEYS = ['perHour', 'format', 'note'] as const;
 const OCCUPANCY_DAYS_DEFAULT = 7;
 const OCCUPANCY_DAYS_MAX = 14;
 const LIMIT_DEFAULT = 20;
@@ -84,6 +110,10 @@ export const LAT_LNG_TOGETHER_ERROR = 'lat y lng deben enviarse juntos o ninguno
 export const PHOTOS_ERROR =
   'photos debe ser un array de hasta 5 URLs http(s) de hasta 2048 caracteres';
 export const EMPTY_UPDATE_ERROR = 'Debes enviar al menos un campo para actualizar';
+export const PRICE_ERROR = 'price debe ser null o un objeto { perHour, format, note }';
+export const PRICE_PER_HOUR_ERROR = 'El precio por hora debe ser un número entero entre 1 y 1.000.000';
+export const PRICE_FORMAT_ERROR = 'El formato debe ser "f5", "f7" o "f11"';
+export const PRICE_NOTE_ERROR = `El detalle debe tener entre 1 y ${PRICE_NOTE_MAX_LENGTH} caracteres`;
 export const SPORT_QUERY_ERROR = 'El deporte debe ser "futbol", "basquetbol" u "otro"';
 export const LIMIT_QUERY_ERROR = 'limit debe ser un entero entre 1 y 50';
 export const OFFSET_QUERY_ERROR = 'offset debe ser un entero mayor o igual a 0';
@@ -210,6 +240,64 @@ function validatePhotos(raw: unknown): { errors: FieldError[]; value: string[] |
   return { errors: [], value: [...raw] };
 }
 
+/**
+ * SCRUM-222: `price`. `undefined`/`null` → null (sin precio / quitar). Si viene
+ * debe ser un objeto plano con SOLO `perHour`, `format` y `note`; se informan
+ * todos los campos inválidos (`price.<campo>`). Devuelve value `undefined`
+ * cuando es INVÁLIDO (para distinguirlo de null = "sin precio").
+ * - perHour: number entero (no string) entre 1 y 1.000.000.
+ * - format: ausente o null → null; si viene, EXACTAMENTE uno de los tokens.
+ * - note: ausente o null → null; si viene, la validación de texto del muro
+ *   (trim, 1..80 en code points, sin controles ni bidi, con algo visible).
+ */
+function validatePrice(raw: unknown): { errors: FieldError[]; value: VenuePriceInput | null | undefined } {
+  if (raw === undefined || raw === null) {
+    return { errors: [], value: null };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { errors: [{ field: 'price', message: PRICE_ERROR }], value: undefined };
+  }
+  const record = raw as Record<string, unknown>;
+  const errors: FieldError[] = Object.keys(record)
+    .filter((key) => !(PRICE_KEYS as readonly string[]).includes(key))
+    .slice(0, 10)
+    .map((key) => ({ field: `price.${key.slice(0, 64)}`, message: UNKNOWN_FIELD_ERROR }));
+
+  const perHour = record.perHour;
+  const perHourValid =
+    typeof perHour === 'number' &&
+    Number.isInteger(perHour) &&
+    perHour >= PRICE_PER_HOUR_MIN &&
+    perHour <= PRICE_PER_HOUR_MAX;
+  if (!perHourValid) {
+    errors.push({ field: 'price.perHour', message: PRICE_PER_HOUR_ERROR });
+  }
+
+  let format: PriceFormat | null = null;
+  if (record.format !== undefined && record.format !== null) {
+    if (typeof record.format === 'string' && PRICE_FORMATS.includes(record.format as PriceFormat)) {
+      format = record.format as PriceFormat;
+    } else {
+      errors.push({ field: 'price.format', message: PRICE_FORMAT_ERROR });
+    }
+  }
+
+  let note: string | null = null;
+  if (record.note !== undefined && record.note !== null) {
+    const text = validateText(record.note, PRICE_NOTE_MAX_LENGTH, PRICE_NOTE_ERROR);
+    if (text.value === null) {
+      errors.push({ field: 'price.note', message: PRICE_NOTE_ERROR });
+    } else {
+      note = text.value;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { errors, value: undefined };
+  }
+  return { errors: [], value: { perHour: perHour as number, format, note } };
+}
+
 export function validateCreateVenue(body: unknown): ValidationResult<CreateVenueInput> {
   const record = asRecord(body);
   const name = validateName(record.name);
@@ -220,6 +308,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
   const lng = validateLng(record.lng);
   const photos = validatePhotos(record.photos);
   const comunaId = validateComunaId(record.comunaId);
+  const price = validatePrice(record.price);
   const errors = [
     ...name.errors,
     ...sports.errors,
@@ -229,6 +318,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
     ...lng.errors,
     ...photos.errors,
     ...comunaId.errors,
+    ...price.errors,
   ];
   const nameValue = name.value;
   const sportsValue = sports.value;
@@ -238,6 +328,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
   const lngValue = lng.value;
   const photosValue = photos.value;
   const comunaIdValue = comunaId.value;
+  const priceValue = price.value;
   if (
     nameValue === null ||
     sportsValue === null ||
@@ -246,7 +337,8 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
     latValue === undefined ||
     lngValue === undefined ||
     photosValue === null ||
-    comunaIdValue === null
+    comunaIdValue === null ||
+    priceValue === undefined
   ) {
     return { errors, value: null };
   }
@@ -265,6 +357,7 @@ export function validateCreateVenue(body: unknown): ValidationResult<CreateVenue
       lng: lngValue,
       photos: photosValue,
       comunaId: comunaIdValue,
+      price: priceValue,
     },
   };
 }
@@ -279,7 +372,18 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   const hasLng = 'lng' in record;
   const hasPhotos = 'photos' in record;
   const hasComunaId = 'comunaId' in record;
-  if (!hasName && !hasSports && !hasAddress && !hasCity && !hasLat && !hasLng && !hasPhotos && !hasComunaId) {
+  const hasPrice = 'price' in record;
+  if (
+    !hasName &&
+    !hasSports &&
+    !hasAddress &&
+    !hasCity &&
+    !hasLat &&
+    !hasLng &&
+    !hasPhotos &&
+    !hasComunaId &&
+    !hasPrice
+  ) {
     return { errors: [{ field: 'body', message: EMPTY_UPDATE_ERROR }], value: null };
   }
   const name = hasName ? validateName(record.name) : { errors: [], value: null };
@@ -290,6 +394,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   const lng = hasLng ? validateLng(record.lng) : { errors: [], value: null };
   const photos = hasPhotos ? validatePhotos(record.photos) : { errors: [], value: null };
   const comunaId = hasComunaId ? validateComunaId(record.comunaId) : { errors: [], value: null };
+  const price = hasPrice ? validatePrice(record.price) : { errors: [], value: null };
   const errors = [
     ...name.errors,
     ...sports.errors,
@@ -299,6 +404,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
     ...lng.errors,
     ...photos.errors,
     ...comunaId.errors,
+    ...price.errors,
   ];
   const anyInvalid =
     (hasName && name.value === null) ||
@@ -308,7 +414,8 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
     (hasLat && lat.value === undefined) ||
     (hasLng && lng.value === undefined) ||
     (hasPhotos && photos.value === null) ||
-    (hasComunaId && comunaId.value === null);
+    (hasComunaId && comunaId.value === null) ||
+    (hasPrice && price.value === undefined);
   if (anyInvalid) {
     return { errors, value: null };
   }
@@ -321,6 +428,7 @@ export function validateUpdateVenue(body: unknown): ValidationResult<UpdateVenue
   if (hasLng) value.lng = lng.value;
   if (hasPhotos) value.photos = photos.value ?? undefined;
   if (hasComunaId) value.comunaId = comunaId.value ?? undefined;
+  if (hasPrice) value.price = price.value ?? null; // objeto = reemplaza; null = quita el precio
   return { errors: [], value };
 }
 

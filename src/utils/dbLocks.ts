@@ -160,6 +160,9 @@ export async function lockMatchForResult(tx: Tx, matchId: string): Promise<Locke
  * `users` (toman FOR KEY SHARE): crear equipo, addMember, venues, matches.
  * Queda FUERA del orden global Team → TeamMember → matches; es seguro porque
  * la transacción del PUT no toma ningún otro lock después de éste.
+ * SCRUM-224: lo usa también `PUT /users/me/availability` (reemplazo de la
+ * disponibilidad). Después de este lock solo escribe `user_availability` y
+ * `user_availability_slots` del MISMO usuario, que no tienen FK a "Team".
  */
 export async function lockUserForUpdate(tx: Tx, userId: string): Promise<{ id: string } | null> {
   const rows = await tx.$queryRaw<{ id: string }[]>(

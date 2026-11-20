@@ -29,6 +29,7 @@ describe('validateCreateVenue (SCRUM-16, unit)', () => {
       lng: -64.18,
       photos: ['https://cdn.example.com/f1.jpg'],
       comunaId: 'nunoa',
+      price: null, // SCRUM-222: ausente → sin precio
     });
   });
 

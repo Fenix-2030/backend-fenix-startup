@@ -238,6 +238,9 @@ describe('serialization de canchas con comuna (SCRUM-47)', () => {
     ownerId: 'user-1',
     comunaId: 'nunoa',
     comuna: { id: 'nunoa', nombre: 'Ñuñoa' },
+    pricePerHour: null,
+    priceFormat: null,
+    priceNote: null,
     createdAt: new Date('2026-10-20T10:00:00.000Z'),
     updatedAt: new Date('2026-10-20T10:00:00.000Z'),
   };

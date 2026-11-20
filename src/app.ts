@@ -4,6 +4,7 @@ import express from 'express';
 import { requireAllowedOrigin } from './middleware/requireAllowedOrigin';
 import type { GoogleVerifier } from './modules/auth/google';
 import { authRouter } from './modules/auth/routes';
+import { teamAvailabilityRouter, userAvailabilityRouter } from './modules/availability/routes';
 import { callupsRouter } from './modules/callups/routes';
 import { comunasRouter } from './modules/comunas/routes';
 import { invitesRouter, teamInviteLinkRouter } from './modules/invites/routes';
@@ -187,6 +188,11 @@ export function createApp(options: AppOptions = {}): express.Express {
   // SCRUM-45: catálogo de comunas PÚBLICO (sin requireAuth: el registro lo
   // necesita antes del login) y perfil del usuario autenticado.
   app.use('/api/comunas', comunasRouter());
+  // SCRUM-224 (gestión deportiva §3): disponibilidad semanal del jugador. Van ANTES de
+  // usersRouter y de los routers de /api/teams; solo atienden `/me/availability` y
+  // `/:teamId/availability`, lo demás sigue de largo.
+  app.use('/api/users', userAvailabilityRouter({ jwtSecret: options.jwtSecret ?? '' }));
+  app.use('/api/teams', teamAvailabilityRouter({ jwtSecret: options.jwtSecret ?? '' }));
   app.use('/api/users', usersRouter({ jwtSecret: options.jwtSecret ?? '' }));
 
   // SCRUM-193 (contrato SCRUM-192 §1): invitación por enlace. `url` del enlace =
