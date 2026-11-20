@@ -76,6 +76,8 @@ export interface MatchSummaryView {
   viewer: MatchViewerView;
   /** SCRUM-199: igual que `MatchDetail.closure` (relativo a quien consulta). */
   closure: ClosureView | null;
+  /** SCRUM-233: mensaje al capitán rival; `null` si no hay o si quien consulta no es capitán. */
+  message: string | null;
 }
 
 export interface MatchOwnerView {
@@ -106,6 +108,8 @@ export interface MatchDetailView {
   cancellation: MatchCancellationView | null;
   /** SCRUM-197: cierre relativo a quien consulta; null si no está confirmado o aún no termina. */
   closure: ClosureView | null;
+  /** SCRUM-233: mensaje al capitán rival; `null` si no hay o si quien consulta no es capitán. */
+  message: string | null;
 }
 
 export interface MatchTeamRow {
@@ -165,6 +169,8 @@ export interface MatchRow {
   resultHome?: number | null;
   resultAway?: number | null;
   closedAt?: Date | null;
+  /** SCRUM-233: mensaje al capitán rival (opcional en filas de tests/legados). */
+  message?: string | null;
   venue?: MatchVenueRow | null;
   teams?: MatchTeamRow[];
 }
@@ -382,10 +388,28 @@ function matchVenueComuna(venue: MatchVenueRow): ComunaView | null {
   return toComunaView(venue.comuna);
 }
 
+/**
+ * SCRUM-233: el mensaje es de capitán a capitán. Lo ve quien lo escribió (el
+ * owner) y quien HOY capitanea cualquiera de los dos equipos del partido; para
+ * el resto de los participantes es `null`, igual que si no existiera.
+ */
+export function toMatchMessage(match: MatchRow, userId: string, memberships: ViewerMembershipRow[]): string | null {
+  if (typeof match.message !== 'string' || match.message === '') {
+    return null;
+  }
+  if (match.ownerId === userId) {
+    return match.message;
+  }
+  const teamIds = new Set((match.teams ?? []).map((team) => team.teamId));
+  const isCaptain = memberships.some((m) => m.role === 'capitan' && teamIds.has(m.teamId));
+  return isCaptain ? match.message : null;
+}
+
 export function toMatchSummary(
   match: MatchRow,
   viewer: MatchViewerView,
   closure: ClosureView | null = null,
+  message: string | null = null,
 ): MatchSummaryView {
   return {
     id: match.id,
@@ -399,6 +423,7 @@ export function toMatchSummary(
     createdAt: match.createdAt.toISOString(),
     viewer,
     closure,
+    message,
   };
 }
 
@@ -407,6 +432,7 @@ export function toMatchDetail(
   owner: MatchOwnerRow | null | undefined,
   viewer: MatchViewerView,
   closure: ClosureView | null = null,
+  message: string | null = null,
 ): MatchDetailView {
   if (!owner) {
     // Con FK matches → users un partido siempre tiene owner; defensivo.
@@ -427,5 +453,6 @@ export function toMatchDetail(
     viewer,
     cancellation: toMatchCancellationView(match),
     closure,
+    message,
   };
 }

@@ -6,6 +6,7 @@ import { lockMatchForResult, lockMembershipShared, lockTeamsShared, setLockTimeo
 import { ApiError } from '../../utils/httpError';
 import { notifyCallupsOnAccept } from '../callups/notifications';
 import { notify, notifyTeamCaptain } from '../notifications/emitter';
+import { containsOffensiveContent } from '../posts/profanity';
 import {
   buildClosureView,
   captainSeatOf,
@@ -34,6 +35,7 @@ import {
   isRivalCaptain,
   type CancelActor,
   toMatchDetail,
+  toMatchMessage,
   toMatchSummary,
   toMatchViewer,
   type MatchDetailView,
@@ -58,6 +60,18 @@ export const RIVAL_CANNOT_CANCEL_PROPOSED_MESSAGE =
   'Un partido propuesto lo cancela quien lo propuso; tú puedes rechazarlo';
 export const MATCH_STARTED_MESSAGE = 'El partido ya empezó y no se puede cancelar';
 export const SELF_PROPOSAL_MESSAGE = 'No puedes proponer un partido a un equipo que capitaneas';
+/** SCRUM-233: mismo código que el muro (`errors[0].code`); el texto es propio del desafío. */
+export const OFFENSIVE_CONTENT_CODE = 'OFFENSIVE_CONTENT';
+export const MESSAGE_OFFENSIVE_MESSAGE = 'Ese mensaje no se puede enviar. Escríbelo con respeto, sin insultos.';
+
+/** 422 OFFENSIVE_CONTENT, sin decir qué palabra gatilló el bloqueo. */
+function assertMessageNotOffensive(message: string | null): void {
+  if (message !== null && containsOffensiveContent(message)) {
+    throw new ApiError(422, MESSAGE_OFFENSIVE_MESSAGE, [
+      { field: 'message', code: OFFENSIVE_CONTENT_CODE, message: MESSAGE_OFFENSIVE_MESSAGE },
+    ]);
+  }
+}
 export const SLOT_TAKEN_MESSAGE = 'La cancha ya tiene un partido confirmado en ese horario';
 export const SPORT_MISMATCH_MESSAGE =
   'El deporte debe coincidir con el de ambos equipos y estar admitido por la cancha';
@@ -157,6 +171,9 @@ const MATCH_LIST_ORDER: Prisma.MatchOrderByWithRelationInput[] = [{ startAt: 'as
 export class MatchesService {
   /** Crea el partido y los 2 enlaces match_teams (con side) en UNA transacción. */
   async create(input: CreateMatchInput, userId: string): Promise<MatchDetailView> {
+    // 0. SCRUM-233: el mensaje pasa por el MISMO filtro que el muro. Función pura
+    //    del body: se evalúa antes de leer nada (400 → 422 → autorización).
+    assertMessageNotOffensive(input.message);
     // 1. Cancha
     const venue = await prisma.venue.findUnique({ where: { id: input.venueId } });
     if (!venue || venue.archived) {
@@ -236,6 +253,7 @@ export class MatchesService {
           endAt: input.endAt,
           ownerId: userId,
           status: 'propuesto',
+          message: input.message,
         },
       });
       await tx.matchTeam.create({
@@ -303,6 +321,7 @@ export class MatchesService {
           match,
           toMatchViewer(match, userId, memberships, now),
           toClosureView(match, seats.get(match.id) ?? null, reportsByMatch.get(match.id) ?? [], now),
+          toMatchMessage(match, userId, memberships),
         ),
       ),
       total,
@@ -329,6 +348,7 @@ export class MatchesService {
       owner,
       toMatchViewer(match, userId, memberships, now),
       toClosureView(match, seat, reports, now),
+      toMatchMessage(match, userId, memberships),
     );
   }
 

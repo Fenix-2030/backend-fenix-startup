@@ -45,6 +45,8 @@ export interface CreateMatchInput {
   endAt: Date;
   proposerTeamId: string;
   rivalTeamId: string;
+  /** SCRUM-233: mensaje al capitán rival ya normalizado; `null` = sin mensaje. */
+  message: string | null;
 }
 
 export interface ListMatchesQuery {
@@ -93,6 +95,9 @@ export const START_WINDOW_FIRST_MINUTE = 8 * 60;
 export const START_WINDOW_LAST_MINUTE = 23 * 60;
 /** Duraciones admitidas en minutos (SCRUM-24, R3). */
 export const BLOCK_DURATIONS_MINUTES: readonly number[] = [60, 90, 120];
+/** SCRUM-233: mensaje opcional al capitán rival. */
+export const MESSAGE_MAX_LENGTH = 280;
+export const MESSAGE_ERROR = `message debe ser un texto de hasta ${MESSAGE_MAX_LENGTH} caracteres`;
 export const STATUS_QUERY_ERROR =
   'El status debe ser "propuesto", "confirmado", "rechazado" o "cancelado"';
 export const SCOPE_QUERY_ERROR = 'El scope debe ser "all", "received" o "sent"';
@@ -115,6 +120,36 @@ function validateSport(raw: unknown): { errors: FieldError[]; value: Sport | nul
     return { errors: [{ field: 'sport', message: SPORT_ERROR }], value: null };
   }
   return { errors: [], value: raw as Sport };
+}
+
+/** Caracteres de control (incluye saltos de línea y tabulaciones) y separadores Unicode de línea. */
+const MESSAGE_WHITESPACE_PATTERN = /[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+/**
+ * SCRUM-233: `message` es opcional. Ausente, `null` o en blanco = sin mensaje.
+ * Se normaliza a UNA línea (cualquier corrida de espacios, saltos o caracteres
+ * de control pasa a un espacio) y se recorta. El largo se cuenta en caracteres
+ * (code points), igual que `char_length` del CHECK "matches_message_check".
+ */
+export function validateMessage(raw: unknown): { errors: FieldError[]; value: string | null } {
+  if (raw === undefined || raw === null) {
+    return { errors: [], value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { errors: [{ field: 'message', message: MESSAGE_ERROR }], value: null };
+  }
+  // Tope duro antes de normalizar: un body enorme no se recorre entero.
+  if (raw.length > MESSAGE_MAX_LENGTH * 8) {
+    return { errors: [{ field: 'message', message: MESSAGE_ERROR }], value: null };
+  }
+  const normalized = raw.replace(MESSAGE_WHITESPACE_PATTERN, ' ').trim();
+  if (normalized === '') {
+    return { errors: [], value: null };
+  }
+  if (Array.from(normalized).length > MESSAGE_MAX_LENGTH) {
+    return { errors: [{ field: 'message', message: MESSAGE_ERROR }], value: null };
+  }
+  return { errors: [], value: normalized };
 }
 
 function validateId(raw: unknown, field: string, message: string): { errors: FieldError[]; value: string | null } {
@@ -235,6 +270,8 @@ export function validateCreateMatch(
     // SCRUM-24: la duración solo con ambas fechas válidas y endAt > startAt.
     errors.push({ field: 'endAt', message: BLOCK_DURATION_ERROR });
   }
+  const message = validateMessage(record.message);
+  errors.push(...message.errors);
 
   if (
     errors.length > 0 ||
@@ -256,6 +293,7 @@ export function validateCreateMatch(
       endAt,
       proposerTeamId: proposerTeamId.value,
       rivalTeamId: rivalTeamId.value,
+      message: message.value,
     },
   };
 }

@@ -40,6 +40,8 @@ describe('validateCreateMatch (SCRUM-39, AC-04)', () => {
       endAt: new Date(VALID_END),
       proposerTeamId: 'team-a',
       rivalTeamId: 'team-b',
+      // SCRUM-233: sin `message` en el body → null.
+      message: null,
     });
   });
 
