@@ -15,6 +15,7 @@ import { notificationsRouter } from './modules/notifications/routes';
 import { postsRouter } from './modules/posts/routes';
 import { teamsRouter } from './modules/teams/routes';
 import { usersRouter } from './modules/users/routes';
+import { venueShareRouter } from './modules/venues/share';
 import { venuesRouter } from './modules/venues/routes';
 import { ApiError } from './utils/httpError';
 import { mapPrismaError } from './utils/prismaErrors';
@@ -173,6 +174,13 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   app.use(express.json());
   app.use(cookieParser());
+
+  app.use(
+    '/share/venues',
+    venueShareRouter({
+      frontendOrigin: options.appBaseUrl ?? corsOrigins[0] ?? DEFAULT_CORS_ORIGIN,
+    }),
+  );
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });

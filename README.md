@@ -1,4 +1,14 @@
 # backend-fenix-startup
+
+## Enlaces para compartir canchas
+
+Para obtener la vista previa de WhatsApp, comparte el enlace público
+`<API_BASE_URL>/share/venues/<venueId>`. El HTML inicial incluye Open Graph y Twitter Card; al
+abrirlo en un navegador redirige al detalle `/venues/<venueId>` de la app. Se usa la primera foto
+de la cancha o, si no tiene, `venue-share-fallback.svg` del frontend. En producción,
+`APP_BASE_URL` debe apuntar al origen público del frontend para que la redirección y la imagen
+alternativa funcionen correctamente. Si no está definida, se usa el primer origen de
+`CORS_ORIGINS`.
 ## Datos de demo (SCRUM-189)
 
 `npm run seed:demo` carga datos de demo para recorrer la app de punta a punta en el
