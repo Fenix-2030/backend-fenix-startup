@@ -6,8 +6,9 @@ import {
   seedUser,
   type TestUser,
 } from '../../helpers/teamsTestUtils';
-import { __resetMockPrisma } from '../../helpers/prismaMock';
+import { __resetMockPrisma, __seedTeamMember, __storedTeamMembers } from '../../helpers/prismaMock';
 import { CAPTAIN_SELF_MESSAGE } from '../../../src/modules/teams/service';
+import { TEAM_MAX_MEMBERS } from '../../../src/modules/teams/membershipPolicy';
 
 describe('POST /api/teams/:teamId/members (SCRUM-15, AC-07)', () => {
   let app: ReturnType<typeof createTestApp>;
@@ -48,6 +49,36 @@ describe('POST /api/teams/:teamId/members (SCRUM-15, AC-07)', () => {
       .get(`/api/teams/${teamId}`)
       .set('Authorization', bearer(captain));
     expect(detail.body.data.members).toHaveLength(2);
+  });
+
+  it('el capitán puede llenar el último cupo, contando su propia membresía', async () => {
+    for (let i = 0; i < TEAM_MAX_MEMBERS - 2; i += 1) {
+      __seedTeamMember({ teamId, userId: `existing-${i}` });
+    }
+
+    const res = await request(app)
+      .post(`/api/teams/${teamId}/members`)
+      .set('Authorization', bearer(captain))
+      .send({ email: player.email });
+
+    expect(res.status).toBe(201);
+    expect(__storedTeamMembers().filter((member) => member.teamId === teamId)).toHaveLength(TEAM_MAX_MEMBERS);
+  });
+
+  it('rechaza altas manuales al llegar al límite sin quitar miembros existentes', async () => {
+    for (let i = 0; i < TEAM_MAX_MEMBERS - 1; i += 1) {
+      __seedTeamMember({ teamId, userId: `existing-${i}` });
+    }
+
+    const res = await request(app)
+      .post(`/api/teams/${teamId}/members`)
+      .set('Authorization', bearer(captain))
+      .send({ email: outsider.email });
+
+    expect(res.status).toBe(409);
+    expect(res.body.message).toBe('El equipo ya completó sus cupos');
+    expect(res.body.errors[0]).toMatchObject({ field: 'teamId', code: 'TEAM_FULL' });
+    expect(__storedTeamMembers().filter((member) => member.teamId === teamId)).toHaveLength(TEAM_MAX_MEMBERS);
   });
 
   it('AC-07: email ya miembro → 409', async () => {

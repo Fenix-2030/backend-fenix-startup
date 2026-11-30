@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { ApiError } from '../../utils/httpError';
 import { DAY_MS } from '../../utils/validation';
+import { teamFullError } from '../teams/membershipPolicy';
+
+export { TEAM_FULL_CODE, TEAM_FULL_MESSAGE, TEAM_MAX_MEMBERS } from '../teams/membershipPolicy';
 
 /**
  * Reglas puras de la invitación por enlace (SCRUM-193, contrato de la épica
@@ -16,24 +19,13 @@ export const INVITE_TOKEN_BYTES = 32;
 /** 32 bytes en base64url sin padding = 43 caracteres. Cualquier otra forma no es un token nuestro. */
 export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-/**
- * Tope de plantel del equipo. Hoy el modelo `Team` NO tiene tope, así que es
- * `null`: `slotsLeft` y `maxMembers` salen en `null`, el enlace solo vence por
- * tiempo y `TEAM_FULL` no se emite. Cuando el producto defina un tope, basta
- * con resolverlo acá (o pasarlo al servicio): el chequeo de cupos bajo lock ya
- * está implementado y probado con concurrencia.
- */
-export const TEAM_MAX_MEMBERS: number | null = null;
-
 export const INVITE_NOT_FOUND_CODE = 'INVITE_NOT_FOUND';
 export const INVITE_EXPIRED_CODE = 'INVITE_EXPIRED';
 export const INVITE_REVOKED_CODE = 'INVITE_REVOKED';
-export const TEAM_FULL_CODE = 'TEAM_FULL';
 
 export const INVITE_NOT_FOUND_MESSAGE = 'Esta invitación no existe';
 export const INVITE_EXPIRED_MESSAGE = 'Esta invitación venció. Pídele al capitán un enlace nuevo.';
 export const INVITE_REVOKED_MESSAGE = 'El capitán anuló esta invitación. Pídele un enlace nuevo.';
-export const TEAM_FULL_MESSAGE = 'El equipo ya completó sus cupos';
 
 /** Campo de `errors[]` donde viaja el código (el mismo `errors[].code` que usa el muro). */
 export const INVITE_ERROR_FIELD = 'token';
@@ -56,7 +48,7 @@ export function inviteRevoked(): ApiError {
 }
 
 export function teamFull(): ApiError {
-  return inviteError(409, TEAM_FULL_CODE, TEAM_FULL_MESSAGE);
+  return teamFullError(INVITE_ERROR_FIELD);
 }
 
 /** Token aleatorio no adivinable: CSPRNG del sistema, apto para URL. */

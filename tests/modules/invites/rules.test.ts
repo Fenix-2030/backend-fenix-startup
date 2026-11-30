@@ -94,8 +94,10 @@ describe('Invitación por enlace: reglas (SCRUM-193)', () => {
     expect([INVITE_NOT_FOUND_MESSAGE, INVITE_EXPIRED_MESSAGE, INVITE_REVOKED_MESSAGE, TEAM_FULL_MESSAGE]).toHaveLength(4);
   });
 
-  it('slotsLeft: null sin tope; nunca negativo; hoy el equipo NO tiene tope', () => {
-    expect(TEAM_MAX_MEMBERS).toBeNull();
+  it('slotsLeft: límite global de 40; null sigue disponible para equipos sin tope explícito', () => {
+    expect(TEAM_MAX_MEMBERS).toBe(40);
+    expect(slotsLeft(TEAM_MAX_MEMBERS, 2)).toBe(38);
+    expect(slotsLeft(TEAM_MAX_MEMBERS, 40)).toBe(0);
     expect(slotsLeft(null, 30)).toBeNull();
     expect(slotsLeft(5, 3)).toBe(2);
     expect(slotsLeft(5, 5)).toBe(0);
