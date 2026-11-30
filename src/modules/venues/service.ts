@@ -28,6 +28,15 @@ import {
 } from './validation';
 
 const VENUE_NOT_FOUND_MESSAGE = 'Cancha no encontrada';
+
+export interface VenueSharePreview {
+  id: string;
+  name: string;
+  sports: string[];
+  address: string;
+  city: string;
+  photos: string[];
+}
 const NOT_OWNER_MESSAGE = 'Solo el dueño de la cancha puede realizar esta acción';
 const VENUE_ARCHIVED_MESSAGE = 'La cancha está archivada';
 const VENUE_CHANGED_MESSAGE = 'La cancha cambió, intenta de nuevo';
@@ -240,6 +249,22 @@ export class VenuesService {
     }
     const owner = await prisma.user.findUnique({ where: { id: venue.ownerId }, select: OWNER_SELECT });
     return toVenueDetail(venue, owner);
+  }
+
+  /** Metadatos públicos mínimos; no consulta ni expone información del dueño. */
+  async getSharePreview(venueId: string): Promise<VenueSharePreview> {
+    const venue = await prisma.venue.findUnique({ where: { id: venueId } });
+    if (!venue || venue.archived) {
+      throw new ApiError(404, VENUE_NOT_FOUND_MESSAGE);
+    }
+    return {
+      id: venue.id,
+      name: venue.name,
+      sports: venue.sports,
+      address: venue.address,
+      city: venue.city,
+      photos: venue.photos,
+    };
   }
 
   /**
