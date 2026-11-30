@@ -298,36 +298,39 @@ describe('Teams — concurrencia de capitanía y membresías (SCRUM-31)', () => 
 
     it('transferencia: el primer lock es FOR SHARE del equipo y, archivado, → 404 sin tocar roles', async () => {
       archiveWhenTransactionStarts();
+      const locksBefore = __rawLockLog().length;
       const updateMany = jest.spyOn(prisma.teamMember, 'updateMany');
 
       const res = await transfer(player);
 
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ status: 'error', message: TEAM_NOT_FOUND });
-      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(__rawLockLog().slice(locksBefore)).toEqual(['team:share']);
       expect(updateMany).not.toHaveBeenCalled();
       expect(captainsOf(teamId)).toEqual([captain.id]);
     });
 
     it('quitar miembro: archivado → 404 y el jugador sigue siendo miembro', async () => {
       archiveWhenTransactionStarts();
+      const locksBefore = __rawLockLog().length;
       const deleteMany = jest.spyOn(prisma.teamMember, 'deleteMany');
 
       const res = await remove(player);
 
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ status: 'error', message: TEAM_NOT_FOUND });
-      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(__rawLockLog().slice(locksBefore)).toEqual(['team:share']);
       expect(deleteMany).not.toHaveBeenCalled();
       expect(__storedTeamMembers().some((m) => m.teamId === teamId && m.userId === player.id)).toBe(true);
     });
 
     it('sin carrera: FOR SHARE del equipo ANTES de los locks de TeamMember', async () => {
+      const locksBefore = __rawLockLog().length;
       const queryRaw = jest.spyOn(prisma, '$queryRaw');
       const updateMany = jest.spyOn(prisma.teamMember, 'updateMany');
 
       expect((await transfer(player)).status).toBe(200);
-      expect(__rawLockLog()).toEqual(['team:share']);
+      expect(__rawLockLog().slice(locksBefore)).toEqual(['team:share']);
       expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(updateMany.mock.invocationCallOrder[0]);
 
       const deleteMany = jest.spyOn(prisma.teamMember, 'deleteMany');

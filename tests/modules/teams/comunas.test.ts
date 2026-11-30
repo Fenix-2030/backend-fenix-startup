@@ -131,6 +131,7 @@ describe('Comunas del equipo (SCRUM-45)', () => {
 
     it('PATCH con campos + comunaIds aplica ambos en UNA transacción con lock del equipo', async () => {
       const locksBefore = __lockTimeoutSets();
+      const rawLocksBefore = __rawLockLog().length;
       const res = await request(app)
         .patch(`/api/teams/${teamId}`)
         .set('Authorization', bearer(captain))
@@ -139,7 +140,7 @@ describe('Comunas del equipo (SCRUM-45)', () => {
       expect(res.body.data.name).toBe('Nuevo');
       expect(res.body.data.comunas.map((c: { id: string }) => c.id)).toEqual(['las-condes', 'vitacura']);
       expect(__lockTimeoutSets()).toBe(locksBefore + 1);
-      expect(__rawLockLog()).toEqual(['team:update']);
+      expect(__rawLockLog().slice(rawLocksBefore)).toEqual(['team:update']);
     });
 
     it('PATCH sin comunaIds no toca las comunas', async () => {
