@@ -33,7 +33,7 @@ type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 export interface InvitesServiceOptions {
   /** Origen de la app web (sin path) con el que se arma `url` = `<origen>/i/<token>`. */
   appBaseUrl: string;
-  /** Tope de plantel; default `TEAM_MAX_MEMBERS` (hoy `null` = sin tope). Inyectable para tests. */
+  /** Tope global de plantel, contando al capitán. Inyectable para tests. */
   maxMembers?: number | null;
 }
 

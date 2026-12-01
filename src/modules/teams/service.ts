@@ -1,9 +1,16 @@
 import { prisma } from '../../config/prisma';
 import { TX_OPTIONS } from '../../config/transactions';
 import { clock } from '../../utils/clock';
-import { lockPendingMatchesOfTeam, lockTeamForUpdate, lockTeamsShared, setLockTimeout } from '../../utils/dbLocks';
+import {
+  lockPendingMatchesOfTeam,
+  lockTeamForNoKeyUpdate,
+  lockTeamForUpdate,
+  lockTeamsShared,
+  setLockTimeout,
+} from '../../utils/dbLocks';
 import { ApiError } from '../../utils/httpError';
 import { replaceTeamComunas, resolveComunas, teamsComunas, userComunas } from '../comunas/service';
+import { TEAM_MAX_MEMBERS, teamFullError } from './membershipPolicy';
 import { findRivals } from './rivalsRepository';
 import {
   toMemberView,
@@ -318,9 +325,28 @@ export class TeamsService {
     }
     let member: TeamMemberRow;
     try {
-      member = await prisma.teamMember.create({
-        data: { teamId, userId: user.id, role: 'jugador' },
-      });
+      member = await prisma.$transaction(async (tx) => {
+        await setLockTimeout(tx);
+        const team = await lockTeamForNoKeyUpdate(tx, teamId);
+        if (!team || team.archived) {
+          throw new ApiError(404, TEAM_NOT_FOUND_MESSAGE);
+        }
+        await this.lockCaptainMembership(tx, teamId, userId);
+
+        const existing = await tx.teamMember.findUnique({
+          where: { teamId_userId: { teamId, userId: user.id } },
+        });
+        if (existing) {
+          throw new ApiError(409, ALREADY_MEMBER_MESSAGE);
+        }
+        const memberCount = await tx.teamMember.count({ where: { teamId } });
+        if (memberCount >= TEAM_MAX_MEMBERS) {
+          throw teamFullError('teamId');
+        }
+        return tx.teamMember.create({
+          data: { teamId, userId: user.id, role: 'jugador' },
+        });
+      }, TX_OPTIONS);
     } catch (err) {
       if (isUniqueConstraintError(err)) {
         throw new ApiError(409, ALREADY_MEMBER_MESSAGE);

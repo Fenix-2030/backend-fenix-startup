@@ -452,8 +452,8 @@ describeIntegration('Formato del equipo (SCRUM-220, Postgres real)', () => {
     });
   });
 
-  describe('AC5 · el formato no limita el plantel ni cambia el enlace de invitación', () => {
-    it('equipo f5 con 8 miembros: el enlace sale con slotsLeft null y aceptar sigue sumando gente', async () => {
+  describe('AC5 · el formato no modifica el límite global de plantel ni el enlace de invitación', () => {
+    it('equipo f5 con 8 miembros: el enlace informa 32 cupos y aceptar sigue sumando gente', async () => {
       const { teamId, captain } = await freshTeam('cupos', 'f5');
       for (let i = 0; i < 7; i += 1) {
         const member = await createUser(`m${i}@int.fenix.test`);
@@ -467,12 +467,12 @@ describeIntegration('Formato del equipo (SCRUM-220, Postgres real)', () => {
 
       const link = await request(app).post(`/api/teams/${teamId}/invite-link`).set('Authorization', bearerFor(captain));
       expect(link.status).toBe(200);
-      expect(link.body.data.slotsLeft).toBeNull();
+      expect(link.body.data.slotsLeft).toBe(32);
 
       const publicView = await request(app).get(`/api/invites/${link.body.data.token}`);
       expect(publicView.status).toBe(200);
-      expect(publicView.body.data.slotsLeft).toBeNull();
-      expect(publicView.body.data.team.maxMembers).toBeNull();
+      expect(publicView.body.data.slotsLeft).toBe(32);
+      expect(publicView.body.data.team.maxMembers).toBe(40);
 
       const newcomer = await createUser('nueva@int.fenix.test');
       const accepted = await request(app)

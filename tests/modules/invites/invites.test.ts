@@ -132,7 +132,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
   });
 
   describe('AC-1: POST /api/teams/:teamId/invite-link', () => {
-    it('crea el enlace: shape del contrato, vence en 7 días, slotsLeft null (sin tope de plantel)', async () => {
+    it('crea el enlace: shape del contrato, vence en 7 días y slotsLeft refleja el tope global', async () => {
       const res = await request(app).post(base()).set('Authorization', bearer(captain));
       expect(res.status).toBe(200);
       const token = links[0].token;
@@ -142,7 +142,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
           token,
           url: `${APP_URL}/i/${token}`,
           expiresAt: '2026-11-23T12:00:00.000Z',
-          slotsLeft: null,
+          slotsLeft: 38,
           createdAt: '2026-11-16T12:00:00.000Z',
         },
       });
@@ -291,7 +291,7 @@ describe('Invitación por enlace (SCRUM-193)', () => {
           token: link.token,
           url: `${APP_URL}/i/${link.token}`,
           expiresAt: '2026-11-23T12:00:00.000Z',
-          slotsLeft: null,
+          slotsLeft: 38,
           createdAt: '2026-11-16T12:00:00.000Z',
         },
         joined: [{ userId: 'u9', name: 'Nueva', joinedAt: '2026-11-16T12:00:00.000Z' }],
@@ -335,11 +335,11 @@ describe('Invitación por enlace (SCRUM-193)', () => {
       expect(res.body).toEqual({
         status: 'success',
         data: {
-          team: { id: teamId, name: 'Los Cóndores', sport: 'futbol', comuna: 'Macul', memberCount: 2, maxMembers: null },
+          team: { id: teamId, name: 'Los Cóndores', sport: 'futbol', comuna: 'Macul', memberCount: 2, maxMembers: 40 },
           invitedBy: { name: 'Capi' },
           nextMatch: { rivalName: 'Rivales FC', startAt: '2026-11-20T23:00:00.000Z', venueName: 'Cancha Sur' },
           expiresAt: '2026-11-23T12:00:00.000Z',
-          slotsLeft: null,
+          slotsLeft: 38,
         },
       });
       const raw = JSON.stringify(res.body);

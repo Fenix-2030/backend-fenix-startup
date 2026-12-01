@@ -222,7 +222,7 @@ describeIntegration('Invitación por enlace (SCRUM-193, Postgres real)', () => {
     const link = await createLink();
     expect(link.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(link.url).toBe(`${APP_URL}/i/${link.token}`);
-    expect(link.slotsLeft).toBeNull();
+    expect(link.slotsLeft).toBe(38);
     const ttl = Date.parse(link.expiresAt) - Date.parse(link.createdAt);
     expect(ttl).toBe(7 * 86_400_000);
     expect(Date.parse(link.createdAt)).toBeGreaterThanOrEqual(before - 1000);
@@ -235,11 +235,11 @@ describeIntegration('Invitación por enlace (SCRUM-193, Postgres real)', () => {
     expect(view.body).toEqual({
       status: 'success',
       data: {
-        team: { id: teamId, name: 'B', sport: 'futbol', comuna: 'Macul', memberCount: 2, maxMembers: null },
+        team: { id: teamId, name: 'B', sport: 'futbol', comuna: 'Macul', memberCount: 2, maxMembers: 40 },
         invitedBy: { name: captain.email }, // seedWorld usa el email como `nombre`
         nextMatch: { rivalName: 'A', startAt: soon.toISOString(), venueName: 'Cancha Int' },
         expiresAt: link.expiresAt,
-        slotsLeft: null,
+        slotsLeft: 38,
       },
     });
     const raw = JSON.stringify(view.body);
